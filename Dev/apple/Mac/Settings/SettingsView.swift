@@ -136,7 +136,6 @@ struct DeviceSettingsForm: View {
                 }
             }
             .formStyle(.grouped)
-            .scrollEdgeEffectStyle(.soft, for: .all)
             .sheet(isPresented: $reviewingRemoved) {
                 RecentlyRemovedSheet(store: store)
             }
@@ -242,7 +241,6 @@ struct RecentlyRemovedSheet: View {
                     .buttonBorderShape(.capsule)
                 }
             }
-            .scrollEdgeEffectStyle(.soft, for: .all)
             .frame(minHeight: 200)
             if let error {
                 Text(error).foregroundStyle(.red)

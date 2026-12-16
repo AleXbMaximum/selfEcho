@@ -3,7 +3,7 @@ import SelfEchoCore
 import SelfEchoKit
 import SwiftUI
 
-/// The open conversation in the open filter, with the message field below it.
+/// The open conversation in the open filter.
 struct ChatView: View {
     let store: SelfEchoStore
     let navigation: MainNavigation
@@ -15,17 +15,6 @@ struct ChatView: View {
             // A new conversation or filter starts at its bottom, with nothing unseen.
             .id(TimelineKey(conversation: timeline.conversation, filter: timeline.filter))
             .environment(\.messageChoosing, choosing)
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                VStack(spacing: 0) {
-                    if !navigation.selection.isEmpty {
-                        SelectionBar(store: store, navigation: navigation, actions: actions)
-                            .padding(.top, 8)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                    Composer(store: store, navigation: navigation, actions: actions)
-                }
-                .animation(.snappy(duration: 0.2), value: navigation.selection.isEmpty)
-            }
             .onChange(of: timeline.messages.map(\.id)) { _, shown in
                 navigation.selection.keep(only: shown)
             }
@@ -105,9 +94,9 @@ private struct TimelineScroll: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
             }
-            .scrollEdgeEffectStyle(.soft, for: .all)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(.bottom, for: .alignment)
+            .defaultScrollAnchor(alone && timeline.messages.isEmpty ? .center : .bottom, for: .alignment)
             // Previews decode after the first layout and grow their messages; at the bottom the
             // view stays there, and scrolled up it stays where the user left it.
             .defaultScrollAnchor(atBottom ? .bottom : nil, for: .sizeChanges)
@@ -126,6 +115,11 @@ private struct TimelineScroll: View {
                     atBottom = isAtBottom
                 }
                 if isAtBottom { unseen = 0 }
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.bottom } action: { old, new in
+                if settled, atBottom, new > old {
+                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                }
             }
             .task(id: timeline.isLoaded) {
                 guard timeline.isLoaded, !settled else { return }
@@ -168,6 +162,35 @@ private struct TimelineScroll: View {
     }
 }
 
+/// Notices share the bottom bar so a growing draft or selection never covers them.
+struct ConversationBar: View {
+    let store: SelfEchoStore
+    let navigation: MainNavigation
+    let actions: MacActions
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GlassEffectContainer(spacing: 8) {
+            VStack(spacing: 10) {
+                if let notice = navigation.notice {
+                    NoticeView(notice: notice) { navigation.notice = nil }
+                        .glassEffectTransition(.materialize)
+                }
+                if navigation.search.isEmpty {
+                    if !navigation.selection.isEmpty {
+                        SelectionBar(store: store, navigation: navigation, actions: actions)
+                            .glassEffectTransition(.materialize)
+                    }
+                    Composer(store: store, navigation: navigation, actions: actions)
+                }
+            }
+            .padding(.vertical, 12)
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: navigation.selection.isEmpty)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: navigation.notice)
+    }
+}
+
 /// The chosen messages: how many, Send to, and a way to let go of them, which Escape also is.
 private struct SelectionBar: View {
     let store: SelfEchoStore
@@ -180,6 +203,7 @@ private struct SelectionBar: View {
             Text("\(Format.messageCount(ids.count)) selected")
                 .font(.callout.weight(.medium))
                 .padding(.leading, 8)
+            Divider().frame(height: 16)
             Menu("Send to") {
                 ForEach(store.sendTargets, id: \.self) { target in
                     Button(Format.sendTarget(store.device(of: target)?.name)) {
@@ -190,12 +214,14 @@ private struct SelectionBar: View {
             }
             .fixedSize()
             .disabled(store.sendTargets.isEmpty)
-            Button("Clear") { navigation.selection.clear() }
+            Button("Clear selection", systemImage: "xmark.circle.fill") { navigation.selection.clear() }
+                .labelStyle(.iconOnly)
+                .foregroundStyle(.secondary)
                 .keyboardShortcut(.cancelAction)
                 .help("Let go of the selected messages (Escape)")
         }
-        .buttonBorderShape(.capsule)
-        .padding(6)
+        .buttonStyle(.borderless)
+        .padding(8)
         .glassEffect(.regular, in: .capsule)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Selected messages")
@@ -206,29 +232,15 @@ struct FirstRunBanner: View {
     let actions: MacActions
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: SelfEchoMetrics.cardRadius, style: .continuous)
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: "laptopcomputer.and.iphone")
-                .font(.title)
-                .foregroundStyle(.tint)
-                .frame(width: 48, height: 48)
-                .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Only this Mac so far")
-                    .font(.headline)
-                Text("Add your other computers and your phone. Everything you send here then arrives on all of them, and messages already here go to them too.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("Add a device") { actions.addDevice() }
-                    .buttonStyle(.glassProminent)
-                    .buttonBorderShape(.capsule)
-                    .padding(.top, 4)
-            }
+        ContentUnavailableView {
+            Label("Only this Mac so far", systemImage: "laptopcomputer.and.iphone")
+        } description: {
+            Text("Add your other computers and your phone to share messages and files. They’ll also receive what you’ve already sent here.")
+        } actions: {
+            Button("Add a device", systemImage: "plus") { actions.addDevice() }
+                .buttonStyle(.glassProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: shape)
-        .overlay(shape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
     }
 }

@@ -9,7 +9,8 @@ struct Composer: View {
     @State private var text = ""
     @State private var height: CGFloat = ComposerField.lineHeight
     @State private var error: String?
-    @State private var sending = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityShowBorders) private var showBorders
 
     var body: some View {
         let canSend = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -19,54 +20,44 @@ struct Composer: View {
             if let error {
                 ErrorLine(text: error, placement: .floating) { self.error = nil }
             }
-            GlassEffectContainer(spacing: 10) {
-                HStack(alignment: .bottom, spacing: 10) {
-                    Button {
-                        actions.attach { error = $0 }
-                    } label: {
-                        Image(systemName: "paperclip")
-                            .font(.body.weight(.medium))
-                            .frame(width: 24, height: 24)
+            HStack(alignment: .bottom, spacing: 10) {
+                Button("Send files", systemImage: "paperclip") {
+                    actions.attach { error = $0 }
+                }
+                .buttonStyle(.glass)
+                .frame(height: 40)
+                .help("Send files")
+
+                ComposerField(
+                    text: $text, height: $height, placeholder: prompt, focusToken: navigation.composerFocus,
+                    onSend: send, onPaste: paste
+                )
+                .frame(height: height)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: inputShape)
+                .overlay {
+                    if showBorders {
+                        inputShape.strokeBorder(.secondary, lineWidth: 1)
+                            .allowsHitTesting(false)
                     }
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
-                    .controlSize(.large)
-                    .help("Send files")
-                    .accessibilityLabel("Send files")
+                }
+                .accessibilityLabel(prompt)
 
-                    HStack(alignment: .bottom, spacing: 8) {
-                        ComposerField(
-                            text: $text, height: $height, placeholder: prompt, focusToken: navigation.composerFocus,
-                            onSend: send, onPaste: paste
-                        )
-                        .frame(height: height)
-                        .padding(.vertical, 3)
-                        .accessibilityLabel(prompt)
-
-                        Button(action: send) {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(canSend ? .white : .secondary)
-                                .frame(width: 28, height: 28)
-                                .background(
-                                    canSend ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary),
-                                    in: .circle
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!canSend)
-                        .animation(.snappy(duration: 0.16), value: canSend)
+                if canSend {
+                    Button("Send", systemImage: "arrow.up", action: send)
+                        .fontWeight(.bold)
+                        .buttonStyle(.glassProminent)
+                        .frame(height: 40)
+                        .glassEffectTransition(.materialize)
                         .help("Send (Return)")
-                        .accessibilityLabel("Send")
-                    }
-                    .padding(.leading, 14)
-                    .padding(.trailing, 7)
-                    .padding(.vertical, 6)
-                    .glassEffect(.regular.interactive(), in: inputShape)
                 }
             }
+            .labelStyle(.iconOnly)
+            .buttonBorderShape(.circle)
+            .controlSize(.extraLarge)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: canSend)
             .padding(.horizontal, 16)
-            .padding(.vertical, 12)
         }
         .onChange(of: navigation.attachRequest) {
             actions.attach { error = $0 }
@@ -123,6 +114,9 @@ struct ComposerField: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let textView = ComposerTextView()
         textView.delegate = context.coordinator
+        textView.onWidthChange = { [weak coordinator = context.coordinator] view in
+            coordinator?.measure(view)
+        }
         textView.onPaste = { context.coordinator.parent.onPaste($0) }
         textView.isRichText = false
         textView.allowsUndo = true
@@ -199,19 +193,32 @@ struct ComposerField: NSViewRepresentable {
             guard let container = textView.textContainer, let layout = textView.layoutManager else { return }
             layout.ensureLayout(for: container)
             let used = layout.usedRect(for: container).height + textView.textContainerInset.height * 2
-            let height = min(ComposerField.maxHeight, max(ComposerField.lineHeight, ceil(used)))
+            // AppKit can round the text origin up by a pixel on Retina displays.
+            let height = min(ComposerField.maxHeight, max(ComposerField.lineHeight, ceil(used + 0.5)))
             if parent.height != height { parent.height = height }
         }
     }
 }
 
 final class ComposerTextView: NSTextView {
+    var onWidthChange: ((ComposerTextView) -> Void)?
     var onPaste: ((PasteboardContents) -> Void)?
     var placeholder = "" {
         didSet {
             guard placeholder != oldValue else { return }
             setAccessibilityPlaceholderValue(placeholder)
             needsDisplay = true
+        }
+    }
+
+    // Showing Send can rewrap a paste after textDidChange has already measured it.
+    override func setFrameSize(_ newSize: NSSize) {
+        let oldWidth = frame.width
+        super.setFrameSize(newSize)
+        guard frame.width != oldWidth, !string.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            onWidthChange?(self)
         }
     }
 

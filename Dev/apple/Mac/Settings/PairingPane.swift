@@ -59,7 +59,6 @@ struct PairingPane: View {
             }
             .padding(24)
         }
-        .scrollEdgeEffectStyle(.soft, for: .all)
         .onChange(of: mode) { _, new in
             if new == .join { store.stopInviting() }
         }

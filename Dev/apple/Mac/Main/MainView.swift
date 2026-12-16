@@ -40,7 +40,7 @@ struct MainView: View {
     @State private var previewing: Message?
     @State private var playing: PlayingVideo?
     @State private var dropTargeted = false
-    @State private var detailWidth: CGFloat = 0
+    @State private var narrow = true
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -49,7 +49,7 @@ struct MainView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 300)
         } detail: {
             detail
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
+                .onGeometryChange(for: Bool.self) { $0.size.width < 680 } action: { narrow = $0 }
                 .navigationTitle(title)
                 .navigationSubtitle(subtitle)
                 .toolbar { toolbar }
@@ -94,19 +94,16 @@ struct MainView: View {
                 ProblemBar(store: store)
             }
         }
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            if navigation.search.isEmpty || navigation.notice != nil {
+                ConversationBar(store: store, navigation: navigation, actions: actions)
+            }
+        }
         .overlay {
             if dropTargeted {
                 GlassDropOverlay(title: Format.sendPrompt(to: openDevice?.name))
             }
         }
-        .overlay(alignment: .bottom) {
-            if let notice = navigation.notice {
-                NoticeView(notice: notice) { navigation.notice = nil }
-                    .padding(.bottom, 84)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .animation(.snappy(duration: 0.2), value: navigation.notice)
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
             let conversation = store.timeline.conversation
             DroppedFiles.load(providers) { urls in send(urls, to: conversation) }
@@ -116,35 +113,26 @@ struct MainView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            GroupStatus(store: store, actions: actions, width: statusWidth)
+        if !searching, let activity = store.activity {
+            ToolbarItem(placement: .principal) {
+                ActivityStatus(activity: activity, paused: store.isPaused, compact: narrow)
+            }
+            .sharedBackgroundVisibility(.hidden)
         }
-        ToolbarItem(placement: .primaryAction) {
-            FilterMenu(store: store, compact: narrow)
+        ToolbarItemGroup(placement: .primaryAction) {
+            if let totals = store.totals, let settings = store.settings {
+                FolderMenu(space: Format.space(used: totals.folderBytes, limit: settings.folderLimit),
+                           compact: narrow || searching || store.timeline.filter != .everything, actions: actions)
+            }
+            // The type filter applies to a conversation. Search spans all message types.
+            if !searching {
+                FilterMenu(store: store, compact: narrow)
+            }
         }
     }
 
-    private var narrow: Bool {
-        detailWidth < 640
-    }
-
-    /// What the toolbar leaves for the status once the title, the filter and search have their
-    /// place, so that it shrinks before macOS moves it into the overflow menu. The sizes are the
-    /// ones macOS 26 draws these items at.
-    private var statusWidth: CGFloat {
-        let titleInset: CGFloat = 40, titleMinimum: CGFloat = 128
-        let iconButton: CGFloat = 46, labelledButtonInset: CGFloat = 54
-        let collapsedSearch: CGFloat = 38, gaps: CGFloat = 40
-        let heading = max(titleMinimum, Self.width(of: title, NSFont.boldSystemFont(ofSize: 13)),
-                          Self.width(of: subtitle, NSFont.systemFont(ofSize: 11)))
-        let filter = store.timeline.filter == .everything || narrow
-            ? iconButton
-            : labelledButtonInset + Self.width(of: Format.filterName(store.timeline.filter), NSFont.systemFont(ofSize: 13))
-        return max(120, detailWidth - (titleInset + heading) - filter - collapsedSearch - gaps)
-    }
-
-    private static func width(of text: String, _ font: NSFont) -> CGFloat {
-        ceil((text as NSString).size(withAttributes: [.font: font]).width)
+    private var searching: Bool {
+        searchFocused || !navigation.search.isEmpty
     }
 
     private var openDevice: Device? {
@@ -157,7 +145,10 @@ struct MainView: View {
     }
 
     private var subtitle: String {
-        guard navigation.search.isEmpty, let device = openDevice else { return "" }
+        if searching, let activity = store.activity {
+            return Format.activity(activity, paused: store.isPaused)
+        }
+        guard let device = openDevice else { return "" }
         return Format.deviceStatus(device)
     }
 
@@ -190,75 +181,51 @@ struct MainView: View {
     }
 }
 
-/// Whether data is moving and how much space selfEcho's files take, in the middle of the toolbar:
-/// on one line where there is room, else on two smaller ones.
-struct GroupStatus: View {
-    /// The width below which the two parts go on two lines.
-    static let oneLine: CGFloat = 340
-
-    let store: SelfEchoStore
-    let actions: MacActions
-    /// The most the toolbar has room for. Text past it is cut short; the whole is in the tooltip.
-    let width: CGFloat
-    /// The width without cutting anything short.
-    @State private var natural: CGFloat = 0
+private struct ActivityStatus: View {
+    let activity: Activity
+    let paused: Bool
+    let compact: Bool
 
     var body: some View {
-        let stacked = width < Self.oneLine
-        // A toolbar item takes its ideal width, which a maximum alone does not lower.
-        content(stacked: stacked)
-            .frame(width: min(natural > 0 ? natural : width, width), alignment: stacked ? .leading : .center)
-            .background {
-                content(stacked: stacked)
-                    .fixedSize()
-                    .hidden()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { natural = $0 }
-            }
+        let text = Format.activity(activity, paused: paused)
+        HStack(spacing: 6) {
+            ActivityIcon(activity: activity, paused: paused)
+            Text(text)
+                .font(.callout)
+                .monospacedDigit()
+                .lineLimit(2)
+        }
+        .foregroundStyle(.secondary)
+        .frame(width: compact ? 124 : 208)
+        .help(text)
+        .accessibilityElement(children: .combine)
     }
+}
 
-    private func content(stacked: Bool) -> some View {
-        let layout = stacked
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
-            : AnyLayout(HStackLayout(spacing: 14))
-        let side: CGFloat = stacked ? 11 : 16
-        let spacing: CGFloat = stacked ? 4 : 6
-        return layout {
-            if let activity = store.activity {
-                let text = Format.activity(activity, paused: store.isPaused)
-                HStack(spacing: spacing) {
-                    ActivityIcon(activity: activity, paused: store.isPaused, side: side)
-                    Text(text)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .help(text)
-                .accessibilityElement(children: .combine)
-            }
-            if let totals = store.totals, let settings = store.settings {
-                let space = Format.space(used: totals.folderBytes, limit: settings.folderLimit)
-                Menu {
-                    Button("Open folder") { actions.openFolder() }
-                    Button("Cleanup settings…") { actions.openSettings() }
-                } label: {
-                    HStack(spacing: spacing) {
-                        Image(systemName: "internaldrive")
-                            .frame(width: side)
-                            .accessibilityHidden(true)
-                        Text(space)
-                            .lineLimit(1)
-                    }
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Space selfEcho's files take in its folder")
-                .accessibilityLabel("Space used: \(space)")
+private struct FolderMenu: View {
+    let space: String
+    let compact: Bool
+    let actions: MacActions
+
+    var body: some View {
+        Menu {
+            Text(space)
+            Divider()
+            Button("Open folder", systemImage: "folder") { actions.openFolder() }
+            Button("Cleanup settings…", systemImage: "gearshape") { actions.openSettings() }
+        } label: {
+            if compact {
+                Label("Folder", systemImage: "folder")
+                    .labelStyle(.iconOnly)
+            } else {
+                Label(space, systemImage: "folder")
+                    .labelStyle(.titleAndIcon)
             }
         }
-        .font(stacked ? .caption : .callout)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, stacked ? 10 : 12)
+        .menuIndicator(.hidden)
+        .help("selfEcho folder, \(space)")
+        .accessibilityLabel("selfEcho folder")
+        .accessibilityValue(space)
     }
 }
 
@@ -266,7 +233,6 @@ struct GroupStatus: View {
 struct ActivityIcon: View {
     let activity: Activity
     let paused: Bool
-    let side: CGFloat
 
     var body: some View {
         let moving = activity.receiving.totalBytes + activity.sending.totalBytes
@@ -287,7 +253,7 @@ struct ActivityIcon: View {
                 Image(systemName: "checkmark.circle")
             }
         }
-        .frame(width: side, height: side)
+        .frame(width: 16, height: 16)
         .accessibilityHidden(true)
     }
 }
@@ -320,6 +286,7 @@ struct FilterMenu: View {
                     .labelStyle(.titleAndIcon)
             }
         }
+        .menuIndicator(.hidden)
         .help("Show one type of message only")
     }
 

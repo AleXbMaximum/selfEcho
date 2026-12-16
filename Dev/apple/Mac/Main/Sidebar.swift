@@ -26,7 +26,6 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 if store.isPaused {
@@ -143,12 +142,15 @@ struct PausedLine: View {
     @State private var error: String?
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: SelfEchoMetrics.tileRadius, style: .continuous)
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Paused. Messages you send go out when you resume.", systemImage: "pause.circle")
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Paused", systemImage: "pause.circle.fill")
+                .font(.headline)
+                .foregroundStyle(.primary, .orange)
+            Text("Messages you send go out when you resume.")
                 .font(.callout)
-                .lineLimit(3)
-            Button("Resume") {
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Resume", systemImage: "play.fill") {
                 Task {
                     do {
                         try await store.setPaused(false)
@@ -167,10 +169,9 @@ struct PausedLine: View {
                     .foregroundStyle(.red)
             }
         }
-        .padding(10)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.12), in: shape)
-        .overlay(shape.strokeBorder(.orange.opacity(0.24), lineWidth: 0.5))
         .accessibilityElement(children: .contain)
     }
 }
@@ -179,13 +180,11 @@ struct DeviceRow: View {
     let device: Device
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: Format.symbol(for: device.platform))
-                .foregroundStyle(deviceColor(device.platform))
-                .frame(width: 18)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+        Label {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(device.name)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 HStack(spacing: 5) {
                     Circle()
                         .fill(dotColor)
@@ -197,8 +196,12 @@ struct DeviceRow: View {
                         .lineLimit(1)
                 }
             }
+        } icon: {
+            Image(systemName: Format.symbol(for: device.platform))
         }
-        .padding(.vertical, 2)
+        .tint(deviceColor(device.platform))
+        .padding(.vertical, 4)
+        .help(device.name)
         .accessibilityElement(children: .combine)
     }
 

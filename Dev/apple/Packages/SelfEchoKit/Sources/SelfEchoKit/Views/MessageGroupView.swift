@@ -41,6 +41,7 @@ public struct MessageGroupView: View {
         return HStack(spacing: 6) {
             if let platform {
                 Image(systemName: Format.symbol(for: platform))
+                    .foregroundStyle(deviceColor(platform))
                     .accessibilityHidden(true)
             }
             Text(group.fromName)
@@ -53,7 +54,9 @@ public struct MessageGroupView: View {
             }
         }
         .font(.callout)
+        #if !os(macOS)
         .foregroundStyle(deviceColor(platform))
+        #endif
         .accessibilityElement(children: .combine)
     }
 

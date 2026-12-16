@@ -30,7 +30,6 @@ struct SearchResultsView: View {
             }
             .padding(20)
         }
-        .scrollEdgeEffectStyle(.soft, for: .all)
         .task(id: words) {
             // Waits for a pause in typing before asking the core.
             try? await Task.sleep(for: .milliseconds(200))
