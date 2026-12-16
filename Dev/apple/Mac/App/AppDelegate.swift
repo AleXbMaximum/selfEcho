@@ -153,7 +153,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func windowsChanged() {
         let anyOpen = mainWindow != nil || settingsWindow != nil
         NSApp.setActivationPolicy(anyOpen ? .regular : .accessory)
-        if anyOpen { NSApp.activate() }
+        if anyOpen {
+            // A menu bar app can get a placeholder tile when it becomes a regular app.
+            NSApp.applicationIconImage = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+            NSApp.activate()
+        }
     }
 
     lazy var actions = MacActions(delegate: self)
