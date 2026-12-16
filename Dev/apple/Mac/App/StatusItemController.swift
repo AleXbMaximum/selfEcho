@@ -11,7 +11,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     init(delegate: AppDelegate) {
         self.delegate = delegate
         super.init()
-        item.button?.image = NSImage(systemSymbolName: "bubble.left", accessibilityDescription: "selfEcho")
+        item.button?.image = NSImage(named: "SelfEchoMenu")
+        item.button?.setAccessibilityLabel("selfEcho")
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
