@@ -22,7 +22,13 @@ const PROCESS_NAME: &str = "selfEcho";
 /// `devUrl` in Dev/windows/src-tauri/tauri.conf.json.
 const VITE_PORT: u16 = 1430;
 const BUNDLE_ID: &str = "com.xuanbomiao.selfecho";
-const RESCUE_DIRECTORY: &str = "tools/builder/.rescue";
+/// Windows keeps every packaged output inside the checkout, under this folder outside every
+/// build and deep cleanup target: `-c` leaves the apps in place and running, and only purge
+/// removes them.
+const WINDOWS_OUTPUT_HOME: &str = "tools/builder/out";
+/// Where a supervised clean used to park Windows outputs before they moved out of the Cargo
+/// target; read only to bring them home.
+const LEGACY_RESCUE_DIRECTORY: &str = "tools/builder/.rescue";
 const PACKAGED_TIERS: [Tier; 3] = [Tier::Dist, Tier::Max, Tier::Release];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,8 +78,8 @@ fn run() -> BuildResult<()> {
     } else {
         None
     };
-    if command_requires_restored_outputs(&command) {
-        restore_rescued_outputs(&runtime)?;
+    if command_requires_adopted_outputs(&command) {
+        adopt_legacy_windows_outputs(&runtime)?;
     }
 
     match command.as_slice() {
@@ -113,15 +119,16 @@ fn command_requires_operation_lock(command: &[String]) -> bool {
     })
 }
 
-/// Commands that read or write a packaged output, so an interrupted cleanup's
-/// held executables must be back in place before they run.
-fn command_requires_restored_outputs(command: &[String]) -> bool {
+/// Commands that read or write a packaged output, so Windows outputs left in their old homes
+/// must be in the output home before they run. Purge is left out: it removes both homes, and
+/// filling one first would change a target Builder General has already planned.
+fn command_requires_adopted_outputs(command: &[String]) -> bool {
     match command {
         [action] => action == "clean",
         [action, value] => match action.as_str() {
-            "clean" => CleanLevel::parse(value).is_ok(),
-            // `build installer` restores first so a held same-name setup from
-            // an interrupted cleanup can never overwrite the fresh installer.
+            "clean" => CleanLevel::parse(value).is_ok_and(|level| level != CleanLevel::Purge),
+            // `build installer` adopts first so an old same-name setup can
+            // never overwrite the fresh installer.
             "build" => value == "installer" || parse_tier_selection(value).is_ok(),
             "run" => Tier::parse(value).is_ok(),
             _ => false,
@@ -275,13 +282,13 @@ fn tier_output_name(runtime: &Runtime, tier: Tier) -> String {
     }
 }
 
-/// Windows keeps each packaged tier inside the checkout under the Tauri target's
-/// `builder-tiers/<tier>/`; build/deep cleanup rescues the executables across the
-/// deletion and restores them afterwards. macOS publishes each tier's app to the
-/// durable Builder artifact store.
+fn windows_output_path(runtime: &Runtime, relative: impl AsRef<Path>) -> PathBuf {
+    runtime.path(WINDOWS_OUTPUT_HOME).join(relative)
+}
+
 fn tier_root(runtime: &Runtime) -> BuildResult<PathBuf> {
     match runtime.host() {
-        Host::Windows => Ok(tauri_target_root(runtime).join("builder-tiers")),
+        Host::Windows => Ok(windows_output_path(runtime, "tiers")),
         Host::Macos => Ok(artifact_root(runtime)?.join("tiers")),
     }
 }
@@ -315,14 +322,8 @@ fn self_use_root(runtime: &Runtime) -> BuildResult<PathBuf> {
     Ok(artifact_root(runtime)?.join("self-use"))
 }
 
-/// Windows installers live inside the checkout beside the tier homes; nothing
-/// a Windows build produces is published to the external Builder store.
 fn windows_installer_home(runtime: &Runtime) -> PathBuf {
-    tauri_target_root(runtime).join("builder-installers")
-}
-
-fn rescued_installer_root(runtime: &Runtime) -> PathBuf {
-    rescue_root(runtime).join("installers")
+    windows_output_path(runtime, "installers")
 }
 
 fn macos_app_executable(app: &Path) -> PathBuf {
@@ -907,25 +908,9 @@ fn clean(runtime: &Runtime, level: CleanLevel) -> BuildResult<()> {
     ensure_cleanup_images_unmounted(runtime, level)?;
     stop_exact_product_processes(runtime, &products, PROJECT_NAME)?;
     adopt_built_installers(runtime, level)?;
-    if level != CleanLevel::Purge {
-        rescue_packaged_outputs(runtime)?;
-    }
     ensure_cleanup_process_safety(runtime, &plan, &[], "before deletion")?;
     ensure_cleanup_images_unmounted(runtime, level)?;
-    // A failed cleanup must still hand the rescued executables back before it
-    // reports, so both results are collected and then raised. A supervised
-    // clean leaves them parked instead: Builder General's postcondition scan
-    // requires every declared target to be absent, and the next Builder
-    // command restores the holdings on startup.
-    let cleaned = execute_cleanup(runtime, &plan).and_then(|report| report.require_success());
-    let supervised = std::env::var_os(builder_core::CLEAN_PLAN_TOKEN_ENV).is_some();
-    let restored = if cleaned.is_ok() && supervised {
-        Ok(())
-    } else {
-        restore_rescued_outputs(runtime)
-    };
-    cleaned?;
-    restored?;
+    execute_cleanup(runtime, &plan)?.require_success()?;
     runtime.mark_cleanup_succeeded()?;
     if runtime.dry_run() {
         println!("  Cleanup dry run complete.");
@@ -943,8 +928,14 @@ fn managed_target_app_process_paths(runtime: &Runtime) -> BuildResult<Vec<PathBu
             for profile in ["debug", "release"] {
                 paths.push(windows_app_binary(runtime, profile));
             }
+            // Tiers packed into the target before the output home moved out of it.
             for tier in PACKAGED_TIERS {
-                paths.push(tier_output(runtime, tier)?);
+                paths.push(
+                    tauri_target_root(runtime)
+                        .join("builder-tiers")
+                        .join(tier.key())
+                        .join(tier_output_name(runtime, tier)),
+                );
             }
         }
         Host::Macos => {
@@ -1165,104 +1156,72 @@ fn ensure_cleanup_process_safety(
     ensure_paths_only_contain_allowed_processes(runtime, &scopes, allowed_products, stage)
 }
 
-fn rescue_root(runtime: &Runtime) -> PathBuf {
-    runtime.path(RESCUE_DIRECTORY)
-}
-
-fn rescued_tier_path(runtime: &Runtime, tier: Tier) -> PathBuf {
-    rescue_root(runtime)
-        .join("tiers")
-        .join(tier.key())
-        .join(tier_output_name(runtime, tier))
-}
-
 fn parent_directory(path: &Path) -> BuildResult<&Path> {
     path.parent()
         .ok_or_else(|| BuildError::new(format!("path has no parent directory: {}", path.display())))
 }
 
-/// Holds the packaged tier executables outside the Cargo target tree so a
-/// build or deep cleanup can delete that tree without destroying them. Copying
-/// rather than moving leaves the confirmed plan's target fingerprint intact,
-/// so this runs after the plan is accepted; `restore_rescued_outputs` hands
-/// them back.
-fn rescue_packaged_outputs(runtime: &Runtime) -> BuildResult<()> {
+/// Before the output home moved out of the Cargo target, Windows outputs lived in
+/// `Dev/windows/src-tauri/target/builder-{tiers,installers}/`, and a supervised clean parked
+/// them in the rescue directory. Brings any found there into the output home; a copy already
+/// in the home was built later and wins. The old target homes are only copied from, since a
+/// running tier holds its file there and the next clean removes them; parked copies are moved.
+fn adopt_legacy_windows_outputs(runtime: &Runtime) -> BuildResult<()> {
     if runtime.host() != Host::Windows {
         return Ok(());
     }
+    let parked = runtime.path(LEGACY_RESCUE_DIRECTORY);
+    let old_target = tauri_target_root(runtime);
+    let mut moves = Vec::new();
     for tier in PACKAGED_TIERS {
-        let output = tier_output(runtime, tier)?;
-        if !output.is_file() {
-            continue;
-        }
-        let rescued = rescued_tier_path(runtime, tier);
-        runtime.create_directory(parent_directory(&rescued)?)?;
-        runtime.copy_file(&output, &rescued)?;
-        if !runtime.dry_run() {
-            println!("  [Rescue] holding {}", output.display());
+        let name = tier_output_name(runtime, tier);
+        let home = tier_output(runtime, tier)?;
+        let parked_tier = parked.join("tiers").join(tier.key()).join(&name);
+        let old_tier = old_target
+            .join("builder-tiers")
+            .join(tier.key())
+            .join(&name);
+        moves.push((parked_tier, home.clone(), true));
+        moves.push((old_tier, home, false));
+    }
+    let installers = windows_installer_home(runtime);
+    for (root, move_source) in [
+        (parked.join("installers"), true),
+        (old_target.join("builder-installers"), false),
+    ] {
+        for setup in direct_entries_with_suffix(&root, ".exe", false)? {
+            let name = artifact_name(&setup)?;
+            moves.push((setup, installers.join(name), move_source));
         }
     }
-    for installer in direct_entries_with_suffix(&windows_installer_home(runtime), ".exe", false)? {
-        let rescued = rescued_installer_root(runtime).join(artifact_name(&installer)?);
-        runtime.create_directory(parent_directory(&rescued)?)?;
-        runtime.copy_file(&installer, &rescued)?;
-        if !runtime.dry_run() {
-            println!("  [Rescue] holding {}", installer.display());
-        }
-    }
-    Ok(())
-}
-
-/// Returns the held executables to their in-checkout homes. A cleanup that
-/// fails or is interrupted leaves the holding directory behind, so every
-/// command that reads or writes a packaged tier restores it before it runs.
-/// Rescue and restore are one Windows-only mechanism: only Windows has
-/// in-checkout tier homes, and restoring into the macOS artifact store would
-/// trip the project-root guard on `copy_file`.
-fn restore_rescued_outputs(runtime: &Runtime) -> BuildResult<()> {
-    if runtime.host() != Host::Windows {
-        return Ok(());
-    }
-    let root = rescue_root(runtime);
-    if !root.exists() {
+    moves.retain(|(source, destination, move_source)| {
+        source.is_file() && (*move_source || !destination.exists())
+    });
+    if moves.is_empty() && !parked.exists() {
         return Ok(());
     }
     if runtime.dry_run() {
-        runtime.print_dry_run("restore held packaged executables");
+        runtime.print_dry_run(&format!(
+            "move legacy Windows outputs into {}",
+            runtime.path(WINDOWS_OUTPUT_HOME).display()
+        ));
         return Ok(());
     }
-    for tier in PACKAGED_TIERS {
-        let rescued = rescued_tier_path(runtime, tier);
-        if !rescued.is_file() {
-            continue;
+    for (source, destination, move_source) in moves {
+        if !destination.exists() {
+            runtime.create_directory(parent_directory(&destination)?)?;
+            runtime.copy_file(&source, &destination)?;
+            println!("  [Adopt] kept {}", destination.display());
         }
-        let output = tier_output(runtime, tier)?;
-        stop_exact_product_processes(
-            runtime,
-            std::slice::from_ref(&output),
-            &format!("held selfEcho {} tier", tier.output_label()),
-        )?;
-        runtime.create_directory(parent_directory(&output)?)?;
-        runtime.copy_file(&rescued, &output)?;
-        runtime.remove_file(&rescued)?;
-        println!("  [Rescue] restored {}", output.display());
+        if move_source {
+            runtime.remove_file(&source)?;
+        }
     }
-    let home = windows_installer_home(runtime);
-    for rescued in direct_entries_with_suffix(&rescued_installer_root(runtime), ".exe", false)? {
-        let output = home.join(artifact_name(&rescued)?);
-        ensure_exact_paths_not_running(
-            runtime,
-            std::slice::from_ref(&output),
-            "while restoring a held installer",
-        )?;
-        runtime.wait_unlocked(&output)?;
-        runtime.create_directory(&home)?;
-        runtime.copy_file(&rescued, &output)?;
-        runtime.remove_file(&rescued)?;
-        println!("  [Rescue] restored {}", output.display());
+    if !parked.exists() {
+        return Ok(());
     }
-    require_empty_rescue_root(&root)?;
-    runtime.remove_directory(&root)
+    require_empty_rescue_root(&parked)?;
+    runtime.remove_directory(&parked)
 }
 
 fn require_empty_rescue_root(root: &Path) -> BuildResult<()> {
@@ -1394,7 +1353,6 @@ fn build_app_self(runtime: &Runtime) -> BuildResult<()> {
 
 fn reveal(runtime: &Runtime) -> BuildResult<()> {
     let installers = match runtime.host() {
-        // Windows keeps every packaged output inside the checkout.
         Host::Windows => windows_installer_home(runtime),
         Host::Macos => installer_root(runtime)?,
     };
@@ -1605,7 +1563,7 @@ mod tests {
     use builder_core::Host;
 
     use super::{
-        artifact_name, command_requires_operation_lock, command_requires_restored_outputs,
+        artifact_name, command_requires_adopted_outputs, command_requires_operation_lock,
         is_selfecho_executable, pinned_environment, process_directory_needle, process_file_needle,
     };
 
@@ -1628,11 +1586,11 @@ mod tests {
     }
 
     #[test]
-    fn output_touching_commands_restore_held_executables_first() {
-        for (command, restores) in [
+    fn output_touching_commands_adopt_legacy_outputs_first() {
+        for (command, adopts) in [
             (&["clean"][..], true),
             (&["clean", "deep"], true),
-            (&["clean", "purge"], true),
+            (&["clean", "purge"], false),
             (&["build", "dist"], true),
             (&["build", "123"], true),
             (&["build", "installer"], true),
@@ -1649,8 +1607,8 @@ mod tests {
                 .map(|part| (*part).to_owned())
                 .collect::<Vec<_>>();
             assert_eq!(
-                command_requires_restored_outputs(&command),
-                restores,
+                command_requires_adopted_outputs(&command),
+                adopts,
                 "{command:?}"
             );
         }
