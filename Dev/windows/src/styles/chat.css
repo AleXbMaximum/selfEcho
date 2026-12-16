@@ -1,0 +1,323 @@
+.chat {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chat-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.chat-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  /* The page keeps its own place when older messages arrive above. */
+  overflow-anchor: none;
+}
+.chat-scroll:focus-visible {
+  outline-offset: -2px;
+}
+.chat-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 100%;
+  padding: var(--space-4) var(--space-5);
+}
+/* Pushes a short conversation to the bottom, where new messages appear. */
+.chat-content::before {
+  content: "";
+  flex: 1;
+}
+
+.older {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-2);
+}
+
+.first-run {
+  display: flex;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+.first-run-icon {
+  color: var(--accent-text);
+}
+.first-run-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+.first-run-text h2 {
+  font-size: var(--text-strong);
+  line-height: var(--line-strong);
+  font-weight: var(--weight-strong);
+}
+.first-run-text p {
+  color: var(--text-secondary);
+}
+
+.day {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.day-title {
+  align-self: center;
+  padding-top: var(--space-1);
+  font-size: var(--text-caption);
+  line-height: var(--line-caption);
+  font-weight: var(--weight-strong);
+  color: var(--text-secondary);
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+.group.is-mine {
+  align-items: flex-end;
+}
+.group-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-caption);
+  line-height: var(--line-caption);
+}
+.group-name {
+  font-weight: var(--weight-strong);
+}
+.group-time {
+  color: var(--text-secondary);
+}
+.group-item {
+  display: flex;
+  flex-direction: column;
+  align-items: inherit;
+  gap: var(--space-1);
+  max-width: 100%;
+}
+.message-footer {
+  font-size: var(--text-caption);
+  line-height: var(--line-caption);
+  color: var(--text-secondary);
+  text-align: right;
+}
+
+.message {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  max-width: 100%;
+}
+.message.is-mine {
+  align-items: flex-end;
+}
+.message-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  max-width: 100%;
+}
+.is-mine > .message-line {
+  flex-direction: row-reverse;
+}
+.message-tools {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  opacity: 0;
+}
+.message:hover .message-tools,
+.message-tools:focus-within {
+  opacity: 1;
+}
+/* A kept message shows its pin at all times; the rest of the tools still wait for a hover. */
+.message-tools.is-kept {
+  opacity: 1;
+}
+.message-tools.is-kept > :not(.keep) {
+  visibility: hidden;
+}
+.message:hover .message-tools.is-kept > *,
+.message-tools.is-kept:focus-within > * {
+  visibility: visible;
+}
+
+.bubble {
+  max-width: min(var(--bubble-width), 100%);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--stroke-card);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.is-mine .bubble {
+  border-color: transparent;
+  background: var(--surface-mine);
+}
+.message.is-found .bubble,
+.message.is-found .card {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.card {
+  border: 1px solid var(--stroke-card);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+}
+
+.file-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: var(--card-width);
+  max-width: 100%;
+  min-width: 0;
+  padding: var(--space-3);
+}
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.file-icon {
+  color: var(--text-secondary);
+}
+.file-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.file-status {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-caption);
+  line-height: var(--line-caption);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.image-card {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+.image-button {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: var(--surface-stage);
+}
+.image-button:focus-visible {
+  outline-offset: -2px;
+}
+.preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.preview-contain {
+  object-fit: contain;
+}
+.preview-cover {
+  object-fit: cover;
+}
+.preview-missing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  height: 100%;
+  padding: var(--space-3);
+  font-size: var(--text-caption);
+  line-height: var(--line-caption);
+  color: var(--text-secondary);
+  text-align: center;
+}
+.image-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border-top: 1px solid var(--stroke-divider);
+}
+.image-row-icon {
+  color: var(--text-secondary);
+}
+.image-text {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-caption);
+  line-height: var(--line-caption);
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.newest {
+  position: absolute;
+  right: var(--space-5);
+  bottom: var(--space-3);
+  box-shadow: var(--shadow-flyout);
+}
+
+.composer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5) var(--space-4);
+  border-top: 1px solid var(--stroke-divider);
+}
+.composer-box {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  border: 1px solid var(--stroke-control);
+  border-bottom-color: var(--stroke-input-bottom);
+  border-radius: var(--radius-control);
+  background: var(--surface-input);
+}
+.composer-box:focus-within {
+  border-bottom-color: var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.composer-field {
+  flex: 1;
+  min-width: 0;
+  max-height: var(--field-limit);
+  padding: calc((var(--control-height) - var(--line-body)) / 2) 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  line-height: var(--line-body);
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.composer-field::placeholder {
+  color: var(--text-secondary);
+}
+.composer-field:focus-visible {
+  box-shadow: none;
+}

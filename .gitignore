@@ -1,0 +1,9 @@
+.DS_Store
+*.log
+target/
+node_modules/
+dist/
+# Written by Dev/apple/scripts/build.sh from the Rust core and project.yml.
+Dev/apple/**/.generated/
+Dev/apple/build/
+Dev/apple/*.xcodeproj/

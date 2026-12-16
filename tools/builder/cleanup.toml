@@ -1,0 +1,69 @@
+schema_version = 2
+project = "selfecho"
+
+[[targets]]
+id = "workspace-target"
+label = "Rust workspace Cargo outputs"
+path = "Dev/target"
+level = "build"
+
+[[targets]]
+id = "tauri-target"
+label = "Windows app Cargo outputs"
+path = "Dev/windows/src-tauri/target"
+level = "build"
+
+[[targets]]
+id = "frontend-dist"
+label = "Windows app window distribution"
+path = "Dev/windows/dist"
+level = "build"
+
+[[targets]]
+id = "vite-cache"
+label = "Vite dependency cache"
+path = "Dev/windows/node_modules/.vite"
+level = "build"
+
+[[targets]]
+id = "vite-temp-cache"
+label = "Vite temporary dependency cache"
+path = "Dev/windows/node_modules/.vite-temp"
+level = "build"
+
+[[targets]]
+id = "xcode-build"
+label = "Xcode and SwiftPM outputs"
+path = "Dev/apple/build"
+level = "build"
+host = "macos"
+
+[[targets]]
+id = "core-bindings"
+label = "Core Swift bindings and XCFramework"
+path = "Dev/apple/Packages/SelfEchoKit/.generated"
+level = "build"
+host = "macos"
+
+[[targets]]
+id = "node-modules"
+label = "Windows app window dependencies"
+path = "Dev/windows/node_modules"
+level = "deep"
+restore = "npm-ci"
+required_by = ["dev", "build", "test"]
+host = "windows"
+
+[[targets]]
+id = "published-artifacts"
+label = "Published apps, executables and installers"
+base = "artifacts"
+path = "."
+level = "purge"
+
+[[preserved]]
+id = "xcode-info"
+label = "Generated Mac app Info.plist"
+path = "Dev/apple/.generated"
+host = "macos"
+reason = "xcodegen --use-cache skips regeneration while the project spec is unchanged, so a removed Info.plist would not come back."

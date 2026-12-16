@@ -1,0 +1,18 @@
+[package]
+name = "selfecho-store"
+description = "SQLite storage: the log, devices, files on this device, search, settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+selfecho-model = { workspace = true }
+# Bundled so every platform has the same SQLite, with FTS5 and its trigram tokenizer.
+rusqlite = { version = "0.37", features = ["bundled", "blob"] }
+rmp-serde = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

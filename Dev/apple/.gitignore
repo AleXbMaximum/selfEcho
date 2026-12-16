@@ -1,0 +1,3 @@
+# SwiftPM work folders when the package is built on its own.
+.build/
+.swiftpm/

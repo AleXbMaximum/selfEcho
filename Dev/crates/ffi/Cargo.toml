@@ -1,0 +1,22 @@
+[package]
+name = "selfecho-ffi"
+description = "Static library and Swift bindings for the Mac and iPhone apps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "cdylib"]
+
+[[bin]]
+name = "selfecho-bindgen"
+path = "src/bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+selfecho-core = { workspace = true, features = ["ffi"] }
+uniffi = { workspace = true }

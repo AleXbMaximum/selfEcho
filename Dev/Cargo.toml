@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+selfecho-model = { path = "crates/model" }
+selfecho-store = { path = "crates/store" }
+selfecho-folder = { path = "crates/folder" }
+selfecho-net = { path = "crates/net" }
+selfecho-discovery = { path = "crates/discovery" }
+selfecho-core = { path = "crates/core" }
+blake3 = "1"
+getrandom = "0.3"
+rmp-serde = "1"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+thiserror = "2"
+tokio = { version = "1", default-features = false }
+tempfile = "3"
+uniffi = "0.33"
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"

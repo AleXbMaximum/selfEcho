@@ -1,0 +1,22 @@
+[package]
+name = "selfecho-discovery"
+description = "Finding selfEcho devices on the local network through the system Bonjour service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+selfecho-model = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_Dns",
+    "Win32_System_SystemInformation",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The process's CPU time in the idle test.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }

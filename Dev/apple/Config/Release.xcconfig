@@ -1,0 +1,5 @@
+#include "Base.xcconfig"
+SWIFT_OPTIMIZATION_LEVEL = -O
+DEBUG_INFORMATION_FORMAT = dwarf-with-dsym
+// The demo core and the snapshot renderer are Debug tools; Release never compiles them.
+EXCLUDED_SOURCE_FILE_NAMES = Demo*.swift Snapshot*.swift

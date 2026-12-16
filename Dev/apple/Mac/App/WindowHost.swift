@@ -1,0 +1,47 @@
+import AppKit
+import SwiftUI
+
+/// One window whose SwiftUI views live only while it is open.
+@MainActor
+final class WindowHost: NSObject, NSWindowDelegate {
+    static let mainIdentifier = NSUserInterfaceItemIdentifier("main")
+
+    let window: NSWindow
+    var onClose: (() -> Void)?
+
+    init(title: String, size: NSSize, minSize: NSSize, autosaveName: String, content: some View) {
+        let hosting = NSHostingController(rootView: content)
+        hosting.sizingOptions = []
+        // Lets `.toolbar`, `.searchable` and `.navigationTitle` reach this AppKit window.
+        hosting.sceneBridgingOptions = [.toolbars, .title]
+        window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: true
+        )
+        super.init()
+        // Set before the content, so a `.navigationTitle` from SwiftUI replaces it rather than the reverse.
+        window.title = title
+        window.contentViewController = hosting
+        window.contentMinSize = minSize
+        window.setContentSize(size)
+        window.isReleasedWhenClosed = false
+        window.toolbarStyle = .unified
+        window.identifier = autosaveName == "Main" ? Self.mainIdentifier : NSUserInterfaceItemIdentifier(autosaveName)
+        if !window.setFrameUsingName(autosaveName) { window.center() }
+        window.setFrameAutosaveName(autosaveName)
+        window.delegate = self
+    }
+
+    func present() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        // Dropping the controller releases every view; the window itself goes with this host.
+        window.contentViewController = nil
+        window.delegate = nil
+        onClose?()
+    }
+}

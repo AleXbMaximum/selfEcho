@@ -1,0 +1,215 @@
+.settings {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-5) var(--space-5) var(--space-8);
+}
+.settings-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  max-width: var(--content-width);
+}
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.settings-section h2 {
+  padding-bottom: var(--space-1);
+  font-size: var(--text-body);
+  line-height: var(--line-body);
+  font-weight: var(--weight-strong);
+}
+.section-heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+.section-heading h2 {
+  flex: 1;
+}
+.section-note {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.settings-section > .progress {
+  margin-bottom: var(--space-2);
+}
+.settings-version {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+.row.is-wide .row-control {
+  flex: 1 1 280px;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.folder-path {
+  min-width: 0;
+  font-size: var(--text-caption);
+}
+.name-field {
+  width: 240px;
+  max-width: 100%;
+}
+
+.row-group {
+  display: flex;
+  flex-direction: column;
+}
+.row-group > .row:has(+ .removed) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.removed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--stroke-card);
+  border-top: 0;
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  background: var(--surface-card);
+}
+.removed-list {
+  display: flex;
+  flex-direction: column;
+}
+.removed-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--stroke-divider);
+}
+
+.pairing {
+  max-width: 560px;
+  gap: var(--space-4);
+}
+.selector {
+  display: flex;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--stroke-divider);
+}
+.selector-item {
+  position: relative;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-control) var(--radius-control) 0 0;
+  background: transparent;
+  color: var(--text-secondary);
+}
+.selector-item:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+.selector-item[aria-selected="true"] {
+  color: var(--text-primary);
+  font-weight: var(--weight-strong);
+}
+.selector-item[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: var(--space-3);
+  right: var(--space-3);
+  bottom: -1px;
+  height: 3px;
+  border-radius: var(--radius-round);
+  background: var(--accent);
+}
+
+.pairing-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+  padding: var(--space-5);
+}
+.pairing-card > div {
+  display: flex;
+}
+.pairing-outcome {
+  font-weight: var(--weight-strong);
+  overflow-wrap: anywhere;
+}
+.pairing-showing {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.code-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-6);
+}
+.qr {
+  width: 184px;
+  height: 184px;
+  padding: var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--qr-light);
+}
+.qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.code {
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  line-height: var(--line-code);
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+}
+.code-time {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.choice input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.labelled {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.labelled > span {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+.code-field {
+  width: 160px;
+  font-family: var(--font-mono);
+  letter-spacing: 0.1em;
+}
+.code-field::placeholder {
+  font-family: var(--font-text);
+  letter-spacing: normal;
+}
+.pairing-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}

@@ -1,0 +1,30 @@
+{
+  "name": "selfecho-windows",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "bindings": "cargo run --manifest-path src-tauri/Cargo.toml --bin selfEcho -- --export-bindings",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "vite:dev": "vite",
+    "vite:build": "npm run check && vite build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.12.5",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.5",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.0.4",
+    "happy-dom": "^21.0.4",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.8",
+    "vitest": "^4.1.12"
+  }
+}

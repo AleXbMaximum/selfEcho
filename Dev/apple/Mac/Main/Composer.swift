@@ -1,0 +1,232 @@
+import AppKit
+import SelfEchoKit
+import SwiftUI
+
+struct Composer: View {
+    let store: SelfEchoStore
+    let navigation: MainNavigation
+    let actions: MacActions
+    @State private var text = ""
+    @State private var height: CGFloat = ComposerField.lineHeight
+    @State private var error: String?
+    @State private var sending = false
+
+    var body: some View {
+        let canSend = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let inputShape = RoundedRectangle(cornerRadius: SelfEchoMetrics.composerRadius, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 8) {
+            if let error {
+                ErrorLine(text: error, placement: .floating) { self.error = nil }
+            }
+            GlassEffectContainer(spacing: 10) {
+                HStack(alignment: .bottom, spacing: 10) {
+                    Button {
+                        actions.attach { error = $0 }
+                    } label: {
+                        Image(systemName: "paperclip")
+                            .font(.body.weight(.medium))
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .controlSize(.large)
+                    .help("Send files")
+                    .accessibilityLabel("Send files")
+
+                    HStack(alignment: .bottom, spacing: 8) {
+                        ComposerField(
+                            text: $text, height: $height, focusToken: navigation.composerFocus,
+                            onSend: send, onPaste: paste
+                        )
+                        .frame(height: height)
+                        .padding(.vertical, 3)
+                        .accessibilityLabel("Message")
+
+                        Button(action: send) {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(canSend ? .white : .secondary)
+                                .frame(width: 28, height: 28)
+                                .background(
+                                    canSend ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary),
+                                    in: .circle
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canSend)
+                        .animation(.snappy(duration: 0.16), value: canSend)
+                        .help("Send (Return)")
+                        .accessibilityLabel("Send")
+                    }
+                    .padding(.leading, 14)
+                    .padding(.trailing, 7)
+                    .padding(.vertical, 6)
+                    .glassEffect(.regular.interactive(), in: inputShape)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .onChange(of: navigation.attachRequest) {
+            actions.attach { error = $0 }
+        }
+    }
+
+    private func send() {
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return }
+        do {
+            try store.sendText(message)
+            text = ""
+            error = nil
+        } catch {
+            self.error = userMessage(for: error)
+        }
+    }
+
+    private func paste(_ contents: PasteboardContents) {
+        Task {
+            do {
+                try await Pasteboard.send(contents, with: store)
+                error = nil
+            } catch {
+                self.error = userMessage(for: error)
+            }
+        }
+    }
+}
+
+/// An AppKit text view, because Return has to leave an input method's composition alone and
+/// a paste of files or an image has to become a send.
+struct ComposerField: NSViewRepresentable {
+    static let lineHeight: CGFloat = 22
+    static let maxHeight: CGFloat = 140
+
+    @Binding var text: String
+    @Binding var height: CGFloat
+    let focusToken: Int
+    let onSend: () -> Void
+    let onPaste: (PasteboardContents) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let textView = ComposerTextView()
+        textView.delegate = context.coordinator
+        textView.onPaste = { context.coordinator.parent.onPaste($0) }
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.drawsBackground = false
+        textView.font = .systemFont(ofSize: NSFont.systemFontSize)
+        textView.textContainerInset = NSSize(width: 0, height: 3)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = .width
+        textView.textContainer?.widthTracksTextView = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.setAccessibilityPlaceholderValue(ComposerTextView.placeholder)
+
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.documentView = textView
+        DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = scroll.documentView as? ComposerTextView else { return }
+        if textView.string != text, !textView.hasMarkedText() {
+            textView.string = text
+            context.coordinator.measure(textView)
+        }
+        if context.coordinator.focusToken != focusToken {
+            context.coordinator.focusToken = focusToken
+            textView.window?.makeFirstResponder(textView)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: ComposerField
+        var focusToken: Int
+
+        init(_ parent: ComposerField) {
+            self.parent = parent
+            focusToken = parent.focusToken
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            parent.text = textView.string
+            measure(textView)
+        }
+
+        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.insertNewline(_:))
+                || selector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)) else { return false }
+            let flags = NSApp.currentEvent?.modifierFlags ?? []
+            switch ComposerKeys.returnKey(
+                shift: flags.contains(.shift), option: flags.contains(.option), composing: textView.hasMarkedText()
+            ) {
+            case .send:
+                parent.onSend()
+                return true
+            case .newLine:
+                textView.insertNewlineIgnoringFieldEditor(nil)
+                return true
+            case .leaveToInputMethod:
+                return false
+            }
+        }
+
+        func measure(_ textView: NSTextView) {
+            guard let container = textView.textContainer, let layout = textView.layoutManager else { return }
+            layout.ensureLayout(for: container)
+            let used = layout.usedRect(for: container).height + textView.textContainerInset.height * 2
+            let height = min(ComposerField.maxHeight, max(ComposerField.lineHeight, ceil(used)))
+            if parent.height != height { parent.height = height }
+        }
+    }
+}
+
+final class ComposerTextView: NSTextView {
+    static let placeholder = "Message, or drop files here"
+    var onPaste: ((PasteboardContents) -> Void)?
+
+    override func paste(_ sender: Any?) {
+        switch Pasteboard.read(.general) {
+        case .files(let urls): onPaste?(.files(urls))
+        case .image(let data): onPaste?(.image(data))
+        case .text, .nothing: super.paste(sender)
+        }
+    }
+
+    /// Files dropped here go to the window, which sends them, instead of becoming their paths.
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        super.acceptableDragTypes.filter { $0 != .fileURL && $0 != NSPasteboard.PasteboardType("NSFilenamesPboardType") }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, !hasMarkedText() else { return }
+        let padding = textContainer?.lineFragmentPadding ?? 0
+        let origin = NSPoint(x: textContainerOrigin.x + padding, y: textContainerOrigin.y)
+        NSAttributedString(string: Self.placeholder, attributes: [
+            .font: font ?? .systemFont(ofSize: NSFont.systemFontSize),
+            .foregroundColor: NSColor.placeholderTextColor,
+        ]).draw(at: origin)
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true
+    }
+}
