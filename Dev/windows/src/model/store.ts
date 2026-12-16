@@ -18,6 +18,7 @@ import type {
 } from "../bindings";
 import type { Host } from "../host/host";
 import { everyone, recipientName, recipientOf, sameConversation } from "./conversation";
+import { sent as sentWords } from "./format";
 import { advance, type FileProgress, startProgress } from "./progress";
 import { carried, clicked, type Modifiers, noSelection, type Selection, within } from "./selection";
 import { Timeline } from "./timeline";
@@ -39,10 +40,6 @@ export interface Notice {
 
 /** Files from Explorer, or messages from the timeline, on their way to a sidebar entry. */
 export type Dragging = { readonly what: "files" } | { readonly what: "messages"; readonly ids: readonly string[] };
-
-function counted(n: number, noun: string) {
-  return n === 1 ? `1 ${noun}` : `${n} ${noun}s`;
-}
 
 /**
  * Everything the window shows, kept current by the host's events, and where the user is in it.
@@ -436,10 +433,11 @@ export class Store {
 
   /**
    * Sends messages on as new ones, oldest first, and says where they went. Stops at the first that
-   * fails, and says how many went before it.
+   * fails, and says how many went before it. Sending the selection on lets go of it, as on the Mac.
    */
   async sendOn(ids: readonly string[], to: Conversation) {
     const name = recipientName(to, this.devices);
+    if (ids.some((id) => this.selection.ids.has(id))) this.clearSelection();
     let sent = 0;
     try {
       for (const id of ids) {
@@ -449,13 +447,11 @@ export class Store {
     } catch (error) {
       const why = userText(error);
       this.report(
-        sent === 0
-          ? `Nothing was sent to ${name}. ${why}`
-          : `Sent ${sent} of ${ids.length} messages to ${name}. The rest were not sent: ${why}`,
+        sent === 0 ? `Nothing was sent to ${name}. ${why}` : `${sentWords(sent, ids.length, "messages", name)}. The rest were not sent: ${why}`,
       );
       return;
     }
-    this.tell(`Sent ${counted(sent, "message")} to ${name}`);
+    this.tell(sentWords(sent, ids.length, "messages", name));
   }
 
   /** What a drag or a Send to that starts on this message carries: the selection when it holds the message. */
@@ -490,11 +486,16 @@ export class Store {
     this.changed();
   }
 
-  /** Files from Explorer report only where they are, so the first report begins their drag. */
+  /**
+   * Files from Explorer report only where they are, many times a second, so the first report
+   * begins their drag and the rest change something only when they reach another entry.
+   */
   dragFilesOver(target: Conversation | null) {
-    if (this.dragging === null) this.dragging = { what: "files" };
+    if (this.dragging === null) {
+      this.dragging = { what: "files" };
+      this.changed();
+    }
     this.dragOverEntry(target);
-    this.changed();
   }
 
   dragOverEntry(target: Conversation | null) {
@@ -533,9 +534,8 @@ export class Store {
       this.report(userText(error));
       return;
     }
-    if (!sameConversation(to, this.conversation)) {
-      this.tell(`Sent ${counted(paths.length, "file")} to ${recipientName(to, this.devices)}`);
-    }
+    // Files dropped on the timeline show up in it; a drop on an entry needs saying, as on the Mac.
+    if (target !== null) this.tell(sentWords(paths.length, paths.length, "files", recipientName(to, this.devices)));
   }
 
   tell(text: string) {

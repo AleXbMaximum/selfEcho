@@ -1,19 +1,23 @@
 import { describe, expect, it } from "vitest";
-import type { Device } from "../bindings";
+import type { Activity, Device, Filter, Flow } from "../bindings";
 import {
+  activityPhrase,
   day,
   delivery,
   deviceStatus,
+  directMark,
   duration,
-  groupSummary,
+  emptyTimeline,
   list,
   moment,
   part,
+  sent,
   size,
   spaceUsed,
   time,
+  videoLength,
 } from "./format";
-import { utc } from "./testMessages";
+import { message, utc } from "./testMessages";
 
 const at = (y: number, m: number, d: number, h = 0, min = 0) => Date.UTC(y, m - 1, d, h, min);
 /** Newer ICU puts a narrow no-break space before AM and PM. */
@@ -135,11 +139,6 @@ describe("devices", () => {
     for (const [name, d, text] of cases) expect(deviceStatus(d, now, utc), name).toBe(text);
   });
 
-  it("counts this device as online", () => {
-    expect(groupSummary([device({ isThis: true })])).toBe("1 device, 1 online");
-    expect(groupSummary([device({ isThis: true }), device({ online: true }), device({})])).toBe("3 devices, 2 online");
-  });
-
   it("names who a message waits for, and counts the devices it cannot name", () => {
     const names: Record<string, string> = { p: "iPhone", m: "MacBook Pro" };
     const name = (id: string) => names[id];
@@ -154,21 +153,74 @@ describe("devices", () => {
   });
 });
 
-describe("spaceUsed", () => {
-  const totals = { images: 0, videos: 0, pdfs: 0, otherFiles: 0, folderBytes: 8_200_000_000, removedFiles: 0, removedBytes: 0 };
-  const settings = (folderLimit: number | null) => ({
-    name: "PC",
-    folder: "C:\\selfEcho",
-    saveFiles: true,
-    saveLimit: null,
-    fileDays: 30,
-    folderLimit,
-    messageDays: 365,
+describe("the header", () => {
+  const idle: Flow = { files: 0, doneBytes: 0, totalBytes: 0 };
+  const activity = (a: Partial<Activity>): Activity => ({ receiving: idle, sending: idle, undelivered: 0, ...a });
+
+  // The cases of the Mac's `FormatTests.activity`, in its order, so the two apps word activity alike.
+  it("says what moves in one phrase that reads well combined", () => {
+    const flow = (files: number, doneBytes: number, totalBytes: number): Flow => ({ files, doneBytes, totalBytes });
+    const cases: [string, Activity, boolean, string][] = [
+      ["nothing moving", activity({}), false, "Up to date"],
+      ["receiving", activity({ receiving: flow(2, 34_000_000, 120_000_000) }), false, "Receiving 2 files, 34 of 120 MB"],
+      ["sending one file", activity({ sending: flow(1, 3_000_000, 9_000_000) }), false, "Sending 1 file, 3 of 9 MB"],
+      ["messages waiting", activity({ undelivered: 3 }), false, "3 messages waiting for delivery"],
+      ["one message waiting", activity({ undelivered: 1 }), false, "1 message waiting for delivery"],
+      [
+        "everything at once",
+        activity({ receiving: flow(2, 34_000_000, 120_000_000), sending: flow(1, 3_000_000, 9_000_000), undelivered: 3 }),
+        false,
+        "Receiving 2 files, 34 of 120 MB; sending 1 file, 3 of 9 MB; 3 messages waiting for delivery",
+      ],
+      ["sending and waiting", activity({ sending: flow(1, 3_000_000, 9_000_000), undelivered: 1 }), false, "Sending 1 file, 3 of 9 MB; 1 message waiting for delivery"],
+      ["files of no known size", activity({ receiving: flow(1, 0, 0) }), false, "Receiving 1 file"],
+      ["paused", activity({}), true, "Paused"],
+      ["paused with messages waiting", activity({ undelivered: 3 }), true, "Paused; 3 messages waiting for delivery"],
+    ];
+    for (const [name, a, paused, text] of cases) expect(activityPhrase(a, paused), name).toBe(text);
   });
 
-  it("says the space used against the limit, on this device", () => {
-    expect(spaceUsed(totals, settings(20_000_000_000), "windows")).toBe("8.2 of 20 GB used on this PC");
-    expect(spaceUsed(totals, settings(null), "windows")).toBe("8.2 GB used on this PC");
-    expect(spaceUsed(totals, settings(null), undefined)).toBe("8.2 GB used here");
+  it("says the space used against the limit", () => {
+    expect(spaceUsed(4_200_000_000, 20_000_000_000)).toBe("4.2 GB of 20 GB");
+    expect(spaceUsed(4_200_000_000, null)).toBe("4.2 GB used");
+  });
+
+  it("says what an empty timeline lacks, and with whom", () => {
+    const cases: [Filter, string | null, string][] = [
+      ["everything", null, "No messages yet"],
+      ["videos", "Lab PC", "No videos with Lab PC yet"],
+      ["pdfs", null, "No PDFs yet"],
+      ["otherFiles", "iPhone", "No other files with iPhone yet"],
+    ];
+    for (const [filter, name, text] of cases) expect(emptyTimeline(filter, name), `${filter} ${name}`).toBe(text);
+  });
+});
+
+describe("messages", () => {
+  it("marks a direct message, by who sent it", () => {
+    // This device is "mac".
+    const cases: [string, ReturnType<typeof message>, string | null][] = [
+      ["to everyone", message("a", 1), null],
+      ["mine, to one device", message("b", 1, { from: "mac", to: "pc" }), "to PC only"],
+      ["received, to this device", message("c", 1, { to: "mac" }), "to you only"],
+    ];
+    for (const [name, m, mark] of cases) expect(directMark(m), name).toBe(mark);
+  });
+
+  it("writes a video's length as a player does", () => {
+    const cases: [number, string][] = [
+      [0, "0:00"],
+      [400, "0:01"],
+      [42_000, "0:42"],
+      [725_000, "12:05"],
+      [3_723_000, "1:02:03"],
+    ];
+    for (const [ms, text] of cases) expect(videoLength(ms), String(ms)).toBe(text);
+  });
+
+  it("confirms what was sent where", () => {
+    expect(sent(2, 2, "messages", "Lab PC")).toBe("Sent 2 messages to Lab PC");
+    expect(sent(1, 1, "files", "everyone")).toBe("Sent 1 file to everyone");
+    expect(sent(1, 3, "files", "everyone")).toBe("Sent 1 of 3 files to everyone");
   });
 });

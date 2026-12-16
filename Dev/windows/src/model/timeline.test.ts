@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "../bindings";
+import { everyone, withDevice } from "./conversation";
 import { imageMessage, message, textOf } from "./testMessages";
 import { Timeline } from "./timeline";
 
@@ -127,7 +128,7 @@ const cases: { name: string; steps: Step[]; ids: string[]; texts: string[] }[] =
 describe("Timeline", () => {
   it("applies events and pages in any order", () => {
     for (const testCase of cases) {
-      const timeline = new Timeline("everything");
+      const timeline = new Timeline(everyone, "everything");
       for (const step of testCase.steps) {
         switch (step.kind) {
           case "beginRead":
@@ -156,7 +157,7 @@ describe("Timeline", () => {
   });
 
   it("puts an older page first without duplicates", () => {
-    const timeline = new Timeline("everything");
+    const timeline = new Timeline(everyone, "everything");
     timeline.beginRead(false);
     timeline.takeNewest({ messages: [message("b", 2), message("c", 3)], hasOlder: true }, 0);
     timeline.beginRead(true);
@@ -166,16 +167,32 @@ describe("Timeline", () => {
     expect(timeline.isLoadingOlder).toBe(false);
   });
 
-  it("takes only images in the images timeline", () => {
-    const timeline = new Timeline("images");
-    timeline.beginRead(false);
-    timeline.takeNewest({ messages: [], hasOlder: false }, 0);
-    timeline.add([message("t", 1), imageMessage("i", 2)], 1);
-    expect(timeline.messages.map((m) => m.id)).toEqual(["i"]);
+  it("takes only what belongs to its conversation and filter", () => {
+    // This device is "mac"; "pc" and "phone" are the others.
+    const cases: { name: string; timeline: Timeline; ids: string[] }[] = [
+      { name: "All takes everything, direct messages too", timeline: new Timeline(everyone, "everything"), ids: ["t", "i", "toPc", "fromPc", "fromPhone"] },
+      { name: "images in All", timeline: new Timeline(everyone, "images"), ids: ["i"] },
+      { name: "a device's conversation is the direct messages both ways", timeline: new Timeline(withDevice("pc"), "everything"), ids: ["toPc", "fromPc"] },
+      { name: "another device's", timeline: new Timeline(withDevice("phone"), "everything"), ids: ["fromPhone"] },
+      { name: "a filter narrows a device's conversation too", timeline: new Timeline(withDevice("pc"), "images"), ids: [] },
+    ];
+    const added = [
+      message("t", 1),
+      imageMessage("i", 2),
+      message("toPc", 3, { from: "mac", to: "pc" }),
+      message("fromPc", 4, { to: "mac" }),
+      message("fromPhone", 5, { from: "phone", to: "mac" }),
+    ];
+    for (const { name, timeline, ids } of cases) {
+      timeline.beginRead(false);
+      timeline.takeNewest({ messages: [], hasOlder: false }, 0);
+      timeline.add(added, 1);
+      expect(timeline.messages.map((m) => m.id), name).toEqual(ids);
+    }
   });
 
   it("keeps the failure of a read and stops loading", () => {
-    const timeline = new Timeline("otherFiles");
+    const timeline = new Timeline(everyone, "otherFiles");
     timeline.beginRead(false);
     timeline.failRead(false, "The database is locked.");
     expect(timeline.loadError).toBe("The database is locked.");

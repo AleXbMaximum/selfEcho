@@ -9,7 +9,8 @@ import "./styles/base.css";
 import "./styles/controls.css";
 import "./styles/frame.css";
 import "./styles/chat.css";
-import "./styles/library.css";
+import "./styles/lists.css";
+import "./styles/viewer.css";
 import "./styles/settings.css";
 
 async function connect(): Promise<Host> {

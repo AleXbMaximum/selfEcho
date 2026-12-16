@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import type { Message } from "../../bindings";
-import { day, time } from "../../model/format";
+import { day, directMark, time } from "../../model/format";
 import { userText } from "../../model/userText";
 import { Icon, type IconName } from "../controls/Icon";
 import { EmptyState, InfoBar, Spinner } from "../controls/controls";
+import { kindIcons } from "../messages/MessageView";
 import { useStore } from "../useStore";
 
 /** Waits for a pause in typing before asking the core. */
@@ -36,7 +37,7 @@ export function SearchPage({ words }: { words: string }) {
   }, [store, words]);
 
   return (
-    <div className="library">
+    <div className="search-page">
       {error !== null && <InfoBar tone="error" text={error} onDismiss={() => setError(null)} />}
       {found === null && error === null && (
         <div className="older">
@@ -70,20 +71,25 @@ function Result({ message }: { message: Message }) {
   let icon: IconName = "chat";
   let summary: string;
   let detail: string | null = null;
+  let where = "Shows it in All";
   if (content.kind === "text") {
     summary = content.text;
   } else {
-    icon = content.file.image ? "image" : "file";
-    summary = content.file.name;
-    detail = content.file.image?.text?.replaceAll("\n", " / ") ?? null;
+    const file = content.file;
+    icon = kindIcons[file.kind];
+    summary = file.name;
+    detail = file.image?.text?.replaceAll("\n", " / ") ?? null;
+    if (file.image) where = "Opens the image";
+    else if (file.kind === "video") where = "Plays the video";
   }
-  const where = content.kind === "file" && content.file.image ? "Opens the image" : "Shows it in the chat";
+  const mark = directMark(message);
   return (
     <button type="button" className="row result" title={where} onClick={() => void store.goTo(message)}>
       <Icon name={icon} size={20} className="file-icon" />
       <span className="row-text">
         <span className="result-meta">
           {message.fromName}, {day(message.atMs)} {time(message.atMs)}
+          {mark !== null && <span className="direct-mark">, {mark}</span>}
         </span>
         <span className="result-summary">{summary}</span>
         {detail !== null && <span className="row-description result-detail">{detail}</span>}

@@ -1,48 +1,164 @@
-import type { FileCard, Message } from "../../bindings";
-import { fileStatus } from "../../model/fileWording";
-import { Icon } from "../controls/Icon";
-import { CopyButton, FileName, InlineError } from "../controls/controls";
+import { type MouseEvent, useState } from "react";
+import type { FileCard, FileKind, Message } from "../../bindings";
+import { recipientName, sendTargets } from "../../model/conversation";
+import { counted, videoLength } from "../../model/format";
+import { actionTitle, type FileAction, fileAction, fileStatus } from "../../model/fileWording";
+import type { Store } from "../../model/store";
+import { pressMessage } from "../chat/messageDrag";
+import { Icon, type IconName } from "../controls/Icon";
+import { CopyButton, FileName, InlineError, Menu, type MenuItem, type MenuSection } from "../controls/controls";
 import { type Attempts, useAttempt, useStore } from "../useStore";
-import { ArrivingBar, FileActionButton, KeepButton, Preview } from "./fileParts";
+import { ArrivingBar, FileActionButton, KeepButton, perform, Preview } from "./fileParts";
 
-/** One message, drawn for its content, with Copy and Keep beside it on hover or focus. */
+export const kindIcons: Record<FileKind, IconName> = { image: "image", video: "video", pdf: "pdf", other: "file" };
+
+/** An image opens large and a video plays, also one sent without a poster. */
+function opens(message: Message) {
+  return message.content.kind === "file" && (message.content.file.image !== null || message.content.file.kind === "video");
+}
+
+/** A click on these does what they do; elsewhere on a message it chooses the message. */
+const controls = "button, a, input, textarea, select, video, .selectable";
+
+/**
+ * One message, drawn for its content. Ctrl+click and Shift+click choose it with others, dragging
+ * it onto a sidebar entry sends it there, and its menu, from the More button or a right click,
+ * offers the same and the rest of what can be done with it.
+ */
 export function MessageView({ message, found }: { message: Message; found?: boolean }) {
   const store = useStore();
   const tries = useAttempt();
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const content = message.content;
-  const classes = ["message", message.isMine ? "is-mine" : "", found ? "is-found" : ""].filter(Boolean).join(" ");
+  const selected = store.selection.ids.has(message.id);
+  const classes = ["message", message.isMine ? "is-mine" : "", found ? "is-found" : "", selected ? "is-selected" : ""].filter(Boolean).join(" ");
+
+  const choose = (e: MouseEvent) => {
+    // The menu is in a portal, whose clicks pass through the message in React but not in the page.
+    if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
+    const toggle = e.ctrlKey || e.metaKey;
+    if (toggle || e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      store.select(message.id, { toggle, range: e.shiftKey });
+    }
+  };
+
   return (
-    <div className={classes} data-message-id={message.id}>
+    <div
+      className={classes}
+      data-message-id={message.id}
+      onPointerDown={(e) => pressMessage(store, message.id, e.nativeEvent)}
+      onClickCapture={choose}
+      onClick={(e) => {
+        if (e.target instanceof Element && e.target.closest(controls)) return;
+        store.select(message.id, { toggle: false, range: false });
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenuAt({ x: e.clientX, y: e.clientY });
+      }}
+    >
       <div className="message-line">
         {content.kind === "text" ? (
-          <p className="bubble selectable">{content.text}</p>
+          <p className="bubble">{content.text}</p>
         ) : content.file.image ? (
           <ImageCard message={message} file={content.file} tries={tries} />
+        ) : content.file.video ? (
+          <VideoCard message={message} file={content.file} tries={tries} />
         ) : (
-          <FileCardView file={content.file} tries={tries} />
+          <FileCardView message={message} file={content.file} tries={tries} />
         )}
         <div className={message.kept ? "message-tools is-kept" : "message-tools"}>
-          {content.kind === "text" && (
-            <CopyButton compact label="Copy" copy={() => store.copy(content.text)} onError={tries.fail} />
-          )}
+          {content.kind === "text" && <CopyButton compact label="Copy" copy={() => store.copy(content.text)} onError={tries.fail} />}
           <KeepButton message={message} attempt={tries.attempt} />
+          <button
+            type="button"
+            className="icon-button small"
+            aria-label="More"
+            aria-haspopup="menu"
+            title="More, including Send to"
+            onClick={(e) => {
+              const box = e.currentTarget.getBoundingClientRect();
+              setMenuAt({ x: box.left, y: box.bottom });
+            }}
+          >
+            <Icon name="more" />
+          </button>
         </div>
       </div>
+      {selected && <span className="visually-hidden">Selected</span>}
       <InlineError text={tries.error} />
+      {menuAt && (
+        <Menu at={menuAt} label="Message" sections={messageMenu(store, message, tries)} onClose={() => setMenuAt(null)} />
+      )}
     </div>
   );
 }
 
-export function FileCardView({ file, tries }: { file: FileCard; tries: Attempts }) {
+/** What can be done with a message; Send to takes the selection when the message is in it. */
+function messageMenu(store: Store, message: Message, tries: Attempts): MenuSection[] {
+  const first: MenuItem[] = [];
+  const content = message.content;
+  if (content.kind === "text") {
+    first.push({ label: "Copy", icon: "copy", run: () => tries.attempt(() => store.copy(content.text)) });
+  } else {
+    const file = content.file;
+    if (opens(message)) {
+      const video = file.kind === "video";
+      first.push({ label: video ? "Play" : "Open", icon: video ? "play" : "open", run: () => store.view(message) });
+    }
+    const action = fileAction(file.here);
+    const icons: Record<FileAction["kind"], IconName> = { show: "reveal", get: "down", stop: "close", putBack: "folder" };
+    first.push({
+      label: actionTitle(action, store.host.info.platform),
+      icon: icons[action.kind],
+      run: () => tries.attempt(() => perform(store, action, file.hash)),
+    });
+    const text = file.image?.text;
+    if (text) first.push({ label: "Copy text", icon: "copy", run: () => tries.attempt(() => store.copy(text)) });
+  }
+  first.push({
+    label: message.kept ? "Don't keep" : "Keep",
+    icon: message.kept ? "pinned" : "pin",
+    run: () => tries.attempt(() => store.setKept(message, !message.kept)),
+  });
+  const sections: MenuSection[] = [{ items: first }];
+  const sendTo = sendToSection(store, store.carried(message.id));
+  if (sendTo) sections.push(sendTo);
+  return sections;
+}
+
+/** Everyone and each other device but the open conversation; `null` when there is nowhere else. */
+export function sendToSection(store: Store, ids: readonly string[]): MenuSection | null {
+  const targets = sendTargets(store.devices, store.conversation);
+  if (targets.length === 0) return null;
+  return {
+    label: ids.length > 1 ? `Send ${counted(ids.length, "message", "messages")} to` : "Send to",
+    items: targets.map((target) => ({
+      key: target.kind === "all" ? "all" : target.device,
+      label: target.kind === "all" ? "Everyone" : recipientName(target, store.devices),
+      icon: "sendTo",
+      run: () => void store.sendOn(ids, target),
+    })),
+  };
+}
+
+export function FileCardView({ message, file, tries }: { message: Message; file: FileCard; tries: Attempts }) {
   const store = useStore();
   return (
     <div className="card file-card">
       <div className="file-row">
-        <Icon name="file" size={20} className="file-icon" />
+        <Icon name={kindIcons[file.kind]} size={24} className={`file-icon kind-${file.kind}`} />
         <div className="file-text">
           <FileName name={file.name} className="strong" />
           <span className="file-status">{fileStatus(file, store.progress.get(file.hash), store.holderNames(file))}</span>
         </div>
+        {file.kind === "video" && file.here.kind === "yes" && (
+          <button type="button" className="button small" aria-label={`Play ${file.name}`} onClick={() => store.view(message)}>
+            Play
+          </button>
+        )}
         <FileActionButton file={file} attempt={tries.attempt} />
       </div>
       <ArrivingBar file={file} />
@@ -54,19 +170,39 @@ const cardMax = 380;
 const cardMin = 240;
 const previewMax = 300;
 
+/** The size a preview of `width` by `height` takes in the timeline. */
+function cardSize(width: number, height: number) {
+  const ratio = Math.max(width, 1) / Math.max(height, 1);
+  const cardWidth = Math.min(cardMax, Math.max(cardMin, previewMax * ratio));
+  return { width: cardWidth, height: Math.min(previewMax, cardWidth / ratio) };
+}
+
+/** Where the file is and its one action, under a preview while the file is not here. */
+function MediaStatus({ file, tries }: { file: FileCard; tries: Attempts }) {
+  const store = useStore();
+  if (file.here.kind === "yes") return null;
+  return (
+    <>
+      <div className="media-row">
+        <span className="file-status">{fileStatus(file, store.progress.get(file.hash), store.holderNames(file))}</span>
+        <FileActionButton file={file} attempt={tries.attempt} />
+      </div>
+      <ArrivingBar file={file} />
+    </>
+  );
+}
+
 export function ImageCard({ message, file, tries }: { message: Message; file: FileCard; tries: Attempts }) {
   const store = useStore();
   const info = file.image;
   if (!info) throw new Error("ImageCard needs an image.");
-  const ratio = Math.max(info.width, 1) / Math.max(info.height, 1);
-  const width = Math.min(cardMax, Math.max(cardMin, previewMax * ratio));
-  const height = Math.min(previewMax, width / ratio);
+  const { width, height } = cardSize(info.width, info.height);
   const text = info.text;
   return (
-    <div className="card image-card" style={{ width }}>
+    <div className="card media-card" style={{ width }}>
       <button
         type="button"
-        className="image-button"
+        className="media-button"
         style={{ aspectRatio: `${width} / ${height}` }}
         aria-label={`Image ${file.name}`}
         title="Open it large"
@@ -75,18 +211,43 @@ export function ImageCard({ message, file, tries }: { message: Message; file: Fi
         <Preview message={message} name={file.name} fit="contain" />
       </button>
       {text !== null && text !== "" && (
-        <div className="image-row">
-          <Icon name="text" className="image-row-icon" />
+        <div className="media-row">
+          <Icon name="text" className="media-row-icon" />
           <p className="image-text selectable">{text.replaceAll("\n", " / ")}</p>
           <CopyButton label="Copy text" copy={() => store.copy(text)} onError={tries.fail} />
         </div>
       )}
-      {file.here.kind !== "yes" && (
-        <div className="image-row">
-          <span className="file-status">{fileStatus(file, store.progress.get(file.hash), store.holderNames(file))}</span>
-          <FileActionButton file={file} attempt={tries.attempt} />
-        </div>
-      )}
+      <MediaStatus file={file} tries={tries} />
+    </div>
+  );
+}
+
+/** The poster the sender made, with a play mark and the length; it plays in the viewer. */
+export function VideoCard({ message, file, tries }: { message: Message; file: FileCard; tries: Attempts }) {
+  const store = useStore();
+  const info = file.video;
+  if (!info) throw new Error("VideoCard needs a video.");
+  const { width, height } = cardSize(info.width, info.height);
+  const length = videoLength(info.durationMs);
+  return (
+    <div className="card media-card" style={{ width }}>
+      <button
+        type="button"
+        className="media-button video-button"
+        style={{ aspectRatio: `${width} / ${height}` }}
+        aria-label={`Video ${file.name}, ${length}`}
+        title="Play it"
+        onClick={() => store.view(message)}
+      >
+        <Preview message={message} name={file.name} fit="cover" />
+        <span className="play-mark" aria-hidden="true">
+          <Icon name="play" size={20} />
+        </span>
+        <span className="video-length" aria-hidden="true">
+          {length}
+        </span>
+      </button>
+      <MediaStatus file={file} tries={tries} />
     </div>
   );
 }

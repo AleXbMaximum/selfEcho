@@ -90,39 +90,6 @@
   max-width: 560px;
   gap: var(--space-4);
 }
-.selector {
-  display: flex;
-  gap: var(--space-1);
-  border-bottom: 1px solid var(--stroke-divider);
-}
-.selector-item {
-  position: relative;
-  min-height: 40px;
-  padding: 0 var(--space-3);
-  border: 0;
-  border-radius: var(--radius-control) var(--radius-control) 0 0;
-  background: transparent;
-  color: var(--text-secondary);
-}
-.selector-item:hover {
-  background: var(--surface-hover);
-  color: var(--text-primary);
-}
-.selector-item[aria-selected="true"] {
-  color: var(--text-primary);
-  font-weight: var(--weight-strong);
-}
-.selector-item[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  left: var(--space-3);
-  right: var(--space-3);
-  bottom: -1px;
-  height: 3px;
-  border-radius: var(--radius-round);
-  background: var(--accent);
-}
-
 .pairing-card {
   display: flex;
   flex-direction: column;

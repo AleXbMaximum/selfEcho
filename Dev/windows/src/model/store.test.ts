@@ -1,29 +1,29 @@
 import { describe, expect, it } from "vitest";
-import type { Device, DeviceSettings, HostEvent, Message, Phase } from "../bindings";
-import type { Commands, Drag, Host } from "../host/host";
+import type { Activity, AsOf, Conversation, Device, DeviceSettings, Firewall, HostEvent, Message, Page, Phase } from "../bindings";
+import type { Commands, Host } from "../host/host";
+import { everyone, sendTargets, withDevice } from "./conversation";
 import { Store } from "./store";
 import { card, fileMessage, message } from "./testMessages";
 
 /** A host whose commands are the ones given; any other fails the test that calls it. */
 function fakeHost(commands: Partial<Commands>, subscribe?: (onEvent: (e: HostEvent) => void) => Promise<Phase>) {
-  let dragHandler: ((drag: Drag) => void) | undefined;
   const all = new Proxy(commands, {
     get: (target, key: string) => target[key as keyof Commands] ?? (() => Promise.reject(`${key} is not part of this test`)),
   }) as Commands;
   const host: Host = {
-    info: { platform: "windows", version: "test", imageBase: "test:" },
+    info: { platform: "windows", version: "test", mediaBase: "test:" },
     commands: all,
     subscribe: subscribe ?? (() => Promise.resolve({ kind: "opening" })),
-    previewUrl: (id) => `test:${id}`,
-    onDrag: (handler) => {
-      dragHandler = handler;
-      return Promise.resolve(() => undefined);
-    },
+    previewUrl: (id) => `test:preview/${id}`,
+    fileUrl: (id) => `test:file/${id}`,
+    onDrag: () => Promise.resolve(() => undefined),
   };
-  return { host, drag: (drag: Drag) => dragHandler?.(drag) };
+  return { host };
 }
 
-const device = (id: string): Device => ({ id, name: id, platform: "windows", isThis: false, online: true, behind: 0, lastSeenMs: null });
+const names: Record<string, string> = { mac: "MacBook Pro", pc: "Lab PC", phone: "iPhone" };
+const device = (id: string, isThis = false): Device => ({ id, name: names[id] ?? id, platform: "windows", isThis, online: true, behind: 0, lastSeenMs: null });
+const page = (messages: Message[], asOf = 0): AsOf<Page> => ({ value: { messages, hasOlder: false }, asOf });
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -110,15 +110,185 @@ describe("Store", () => {
     expect(store.paused).toBe(true);
   });
 
-  it("says so when the files dropped are not files", () => {
-    const { host, drag } = fakeHost({});
+  it("sends dropped files where they land, and says so for a sidebar entry", async () => {
+    const devices = [device("mac", true), device("pc"), device("phone")];
+    const cases: { name: string; paths: string[]; on: Conversation | null; sent: string[]; notice: string | null; problem: string | null }[] = [
+      { name: "not files", paths: [], on: null, sent: [], notice: null, problem: "Only files can be dropped here." },
+      { name: "on the timeline", paths: ["a.pdf", "b.png"], on: null, sent: ["a.pdf>pc", "b.png>pc"], notice: null, problem: null },
+      { name: "on another entry", paths: ["a.pdf", "b.png"], on: withDevice("phone"), sent: ["a.pdf>phone", "b.png>phone"], notice: "Sent 2 files to iPhone", problem: null },
+      { name: "on All", paths: ["a.pdf"], on: everyone, sent: ["a.pdf>all"], notice: "Sent 1 file to everyone", problem: null },
+    ];
+    for (const testCase of cases) {
+      const sent: string[] = [];
+      const { host } = fakeHost({
+        devices: () => Promise.resolve(devices),
+        messages: () => Promise.resolve(page([])),
+        sendFiles: (paths, to) => {
+          sent.push(...paths.map((path) => `${path}>${to ?? "all"}`));
+          return Promise.resolve([]);
+        },
+      });
+      const store = new Store(host);
+      await store.refreshDevices();
+      store.open(withDevice("pc"));
+      store.dragFilesOver(testCase.on);
+      expect(store.dragging, testCase.name).toEqual({ what: "files" });
+      await store.dropFiles(testCase.paths, testCase.on);
+      expect(store.dragging, testCase.name).toBeNull();
+      expect(sent, testCase.name).toEqual(testCase.sent);
+      expect(store.notice?.text ?? null, testCase.name).toBe(testCase.notice);
+      expect(store.problems.at(0)?.text ?? null, testCase.name).toBe(testCase.problem);
+    }
+  });
+
+  it("shows the conversation opened last, whichever read finishes last", async () => {
+    const reads = new Map<string, ReturnType<typeof deferred<AsOf<Page>>>>();
+    const { host } = fakeHost(
+      {
+        devices: () => Promise.resolve([device("mac", true), device("pc")]),
+        nearby: () => Promise.resolve([]),
+        settings: () => Promise.reject("not needed"),
+        totals: () => Promise.reject("not needed"),
+        removedFiles: () => Promise.resolve([]),
+        activity: () => Promise.reject("not needed"),
+        messages: (conversation) => {
+          const read = deferred<AsOf<Page>>();
+          reads.set(conversation.kind === "all" ? "all" : conversation.device, read);
+          return read.promise;
+        },
+      },
+      () => Promise.resolve({ kind: "ready", paused: false }),
+    );
     const store = new Store(host);
-    void store.start();
-    drag({ kind: "enter" });
-    expect(store.dragging).toBe(true);
-    drag({ kind: "drop", paths: [] });
-    expect(store.dragging).toBe(false);
-    expect(store.problems.map((p) => p.text)).toEqual(["Only files can be dropped here."]);
+    await store.start();
+    store.open(withDevice("pc"));
+    const toEveryone = message("everyone", 1);
+    const fromPc = message("fromPc", 2, { to: "mac" });
+    // An event while both reads are out: only the open conversation takes it.
+    store.receive({ kind: "core", number: 1, event: { kind: "added", messages: [toEveryone, fromPc] } });
+    reads.get("pc")?.resolve(page([], 0));
+    await settle();
+    reads.get("all")?.resolve(page([message("stale", 0)], 0));
+    await settle();
+    expect(store.conversation).toEqual(withDevice("pc"));
+    expect(store.timeline.messages.map((m) => m.id)).toEqual(["fromPc"]);
+    expect(store.timeline.isLoaded).toBe(true);
+  });
+
+  it("forwards selected messages to a conversation, lets go of them, and says where they went or what stopped them", async () => {
+    const devices = [device("mac", true), device("pc"), device("phone")];
+    const cases: { name: string; open: Conversation; to: Conversation; fails?: string; sent: string[]; notice: string | null; problem: string | null }[] = [
+      { name: "two to a device", open: everyone, to: withDevice("pc"), sent: ["a>pc", "b>pc"], notice: "Sent 2 messages to Lab PC", problem: null },
+      { name: "to everyone from a device's conversation", open: withDevice("pc"), to: everyone, sent: ["a>all", "b>all"], notice: "Sent 2 messages to everyone", problem: null },
+      { name: "onto the open conversation, nothing", open: withDevice("pc"), to: withDevice("pc"), sent: [], notice: null, problem: null },
+      {
+        name: "the second fails",
+        open: everyone,
+        to: withDevice("phone"),
+        fails: "b",
+        sent: ["a>phone"],
+        notice: null,
+        problem: "Sent 1 of 2 messages to iPhone. The rest were not sent: That message is no longer here.",
+      },
+      { name: "the first fails", open: everyone, to: withDevice("phone"), fails: "a", sent: [], notice: null, problem: "Nothing was sent to iPhone. That message is no longer here." },
+    ];
+    for (const testCase of cases) {
+      const sent: string[] = [];
+      const { host } = fakeHost({
+        devices: () => Promise.resolve(devices),
+        messages: () => Promise.resolve(page([])),
+        forward: (id, to) => {
+          if (id === testCase.fails) return Promise.reject("That message is no longer here.");
+          sent.push(`${id}>${to ?? "all"}`);
+          return Promise.resolve({ value: message(`fwd-${id}`, 9, { from: "mac", to: to ?? undefined }), asOf: 0 });
+        },
+      });
+      const store = new Store(host);
+      await store.refreshDevices();
+      store.open(testCase.open);
+      for (const id of ["a", "b"]) store.select(id, { toggle: true, range: false });
+      await store.dropMessages(["a", "b"], testCase.to);
+      expect(sent, testCase.name).toEqual(testCase.sent);
+      expect(store.selection.ids.size, testCase.name).toBe(testCase.sent.length === 0 && testCase.problem === null ? 2 : 0);
+      expect(store.notice?.text ?? null, testCase.name).toBe(testCase.notice);
+      expect(store.problems.at(0)?.text ?? null, testCase.name).toBe(testCase.problem);
+      expect(store.dragging, testCase.name).toBeNull();
+    }
+  });
+
+  it("offers every conversation but the open one to send to", () => {
+    const devices = [device("mac", true), device("pc"), device("phone")];
+    const cases: [string, Conversation, Conversation[]][] = [
+      ["from All", everyone, [withDevice("pc"), withDevice("phone")]],
+      ["from a device", withDevice("pc"), [everyone, withDevice("phone")]],
+      ["alone", everyone, []],
+    ];
+    for (const [name, open, targets] of cases) {
+      expect(sendTargets(name === "alone" ? [device("mac", true)] : devices, open), name).toEqual(targets);
+    }
+  });
+
+  it("takes a message drop only onto another conversation, and files onto any", () => {
+    const { host } = fakeHost({});
+    const store = new Store(host);
+    store.beginDrag({ what: "messages", ids: ["a"] });
+    expect(store.takesDrop(everyone)).toBe(false);
+    expect(store.takesDrop(withDevice("pc"))).toBe(true);
+    store.endDrag();
+    store.dragFilesOver(everyone);
+    expect(store.takesDrop(everyone)).toBe(true);
+  });
+
+  it("shows the newer of an activity read and the events around it", async () => {
+    const idle = { files: 0, doneBytes: 0, totalBytes: 0 };
+    const waiting = (undelivered: number): Activity => ({ receiving: idle, sending: idle, undelivered });
+    const cases: { name: string; readAsOf: number; event: number; first: "read" | "event"; undelivered: number }[] = [
+      { name: "a read after the event wins", readAsOf: 3, event: 3, first: "event", undelivered: 1 },
+      { name: "an event after the read wins", readAsOf: 2, event: 3, first: "read", undelivered: 2 },
+      { name: "an event that arrives after a newer read loses", readAsOf: 3, event: 3, first: "read", undelivered: 1 },
+      { name: "a read that arrives after a newer event loses", readAsOf: 2, event: 3, first: "event", undelivered: 2 },
+    ];
+    for (const testCase of cases) {
+      const read = deferred<AsOf<Activity>>();
+      const { host } = fakeHost({ activity: () => read.promise });
+      const store = new Store(host);
+      const event = () => store.receive({ kind: "core", number: testCase.event, event: { kind: "activity", activity: waiting(2) } });
+      const reading = store.refreshActivity();
+      if (testCase.first === "event") event();
+      read.resolve({ value: waiting(1), asOf: testCase.readAsOf });
+      await reading;
+      if (testCase.first === "read") event();
+      expect(store.activity?.undelivered, testCase.name).toBe(testCase.undelivered);
+    }
+  });
+
+  it("asks Windows one prompt at a time, keeps a declined prompt's words, and reads the firewall again", async () => {
+    const blocked: Firewall = { kind: "blocked", fix: "allow", text: "Windows Firewall blocks other devices." };
+    const answers: Firewall[] = [blocked, blocked, { kind: "open" }];
+    const prompt = deferred<null>();
+    let prompts = 0;
+    const { host } = fakeHost({
+      firewallState: () => Promise.resolve(answers.shift() ?? blocked),
+      allowFirewall: () => {
+        prompts += 1;
+        return prompts === 1 ? Promise.reject("You did not allow selfEcho through Windows Firewall.") : prompt.promise;
+      },
+    });
+    const store = new Store(host);
+    await store.refreshFirewall();
+    expect(store.firewall).toEqual(blocked);
+    await store.allowFirewall();
+    expect(store.firewallError).toBe("You did not allow selfEcho through Windows Firewall.");
+    expect(store.firewall).toEqual(blocked);
+    const second = store.allowFirewall();
+    expect(store.allowingFirewall).toBe(true);
+    expect(store.firewallError).toBeNull();
+    void store.allowFirewall();
+    prompt.resolve(null);
+    await second;
+    expect(prompts).toBe(2);
+    expect(store.allowingFirewall).toBe(false);
+    expect(store.firewall).toEqual({ kind: "open" });
   });
 
   it("forgets a file's progress once it is no longer arriving", () => {
@@ -157,7 +327,7 @@ describe("Store", () => {
     if (!target) throw new Error("The test needs 150 messages.");
     await store.goTo(target);
     await settle();
-    expect(store.chat.messages.some((m) => m.id === "m10")).toBe(true);
+    expect(store.timeline.messages.some((m) => m.id === "m10")).toBe(true);
     expect(store.focus).toBe("m10");
     expect(store.page).toBe("chat");
     expect(store.problems).toEqual([]);

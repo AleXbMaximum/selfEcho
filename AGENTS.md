@@ -59,7 +59,7 @@ npm run dev                           # runs on a Mac too, with its data apart f
 npm run build                         # release app and NSIS installer, on Windows
 ```
 
-`src/bindings.ts` is generated from `src-tauri/src/ipc.rs` and the `tauri` feature of `selfecho-core`; never edit it. A Debug build of the Windows app takes `--data-dir`, `--folder`, `--name` and `--at-login`, like the Mac's. In a plain browser, `npm run vite:dev` shows the window with demo data (`?demo=alone|opening|failed|paused|problem`); the demo never enters a build.
+`src/bindings.ts` is generated from `src-tauri/src/ipc.rs` and the `tauri` feature of `selfecho-core`; never edit it. A Debug build of the Windows app takes `--data-dir`, `--folder`, `--name` and `--at-login`, like the Mac's. In a plain browser, `npm run vite:dev` shows the window with demo data (`?demo=alone|opening|failed|paused|problem|firewall|public`); the demo never enters a build.
 
 On the user's Windows PC (`ssh win`), `cargo.exe` and `rustc.exe` in `.cargo\bin` are rustup links that fail over SSH with os error 448. Put the toolchain's own folder first on `PATH` (`Split-Path (rustup which --toolchain stable rustc)`), use `npm.cmd` and `npx.cmd`, and keep builds and test data in `D:\selfEcho-tmp`, deleted afterwards. `builder.bat` puts `%USERPROFILE%\.cargo\bin` first on `PATH`, so over SSH run it with `USERPROFILE` pointed at an empty folder and `CARGO_HOME` and `RUSTUP_HOME` set to the real `.cargo` and `.rustup`. A program started over SSH has no desktop, and Windows Firewall blocks connections into it without asking. The Windows app writes warnings, and selfEcho's own information, to `selfEcho.log` in its data folder.
 

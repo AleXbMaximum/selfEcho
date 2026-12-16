@@ -1,18 +1,23 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { everyone, recipientName, withDevice } from "../model/conversation";
+import { counted } from "../model/format";
 import type { Store } from "../model/store";
 import { userText } from "../model/userText";
 import { ChatPage } from "./chat/ChatPage";
+import { followPointer } from "./chat/messageDrag";
 import { Icon } from "./controls/Icon";
 import { InfoBar, Spinner } from "./controls/controls";
+import { entryAt } from "./frame/dropPlace";
 import { Header, searchFieldId } from "./frame/Header";
-import { Sidebar } from "./frame/Sidebar";
-import { FilesPage } from "./library/FilesPage";
-import { ImagesPage } from "./library/ImagesPage";
-import { Viewer } from "./library/Viewer";
+import { entryShortcuts, Sidebar } from "./frame/Sidebar";
 import { AddDevicePage } from "./pairing/AddDevicePage";
 import { SearchPage } from "./search/SearchPage";
 import { SettingsPage } from "./settings/SettingsPage";
 import { StoreContext, useStore } from "./useStore";
+import { Viewer } from "./viewer/Viewer";
+
+/** How long a confirmation such as "Sent 2 messages to Lab PC" stays. */
+const noticeTime = 4000;
 
 export function App({ store }: { store: Store }) {
   return (
@@ -58,10 +63,6 @@ function Page() {
   switch (store.page) {
     case "chat":
       return <ChatPage />;
-    case "images":
-      return <ImagesPage />;
-    case "files":
-      return <FilesPage />;
     case "settings":
       return <SettingsPage />;
     case "addDevice":
@@ -81,11 +82,76 @@ function Problems() {
   );
 }
 
+/** A confirmation that goes by itself. */
+function Notice() {
+  const store = useStore();
+  const notice = store.notice;
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => store.clearNotice(notice.id), noticeTime);
+    return () => clearTimeout(timer);
+  }, [store, notice]);
+  return (
+    <div className="notice-place" role="status">
+      {notice && (
+        <p className="notice" key={notice.id}>
+          <Icon name="check" />
+          {notice.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Follows the pointer while messages are dragged, saying what goes. */
+function DragGhost() {
+  const store = useStore();
+  const ghost = useRef<HTMLDivElement>(null);
+  const dragging = store.dragging;
+  const messages = dragging?.what === "messages";
+  useEffect(() => {
+    if (!messages) return;
+    return followPointer((at) => {
+      const el = ghost.current;
+      if (el) el.style.transform = `translate(${at.x + 14}px, ${at.y + 10}px)`;
+    });
+  }, [messages]);
+  if (dragging?.what !== "messages") return null;
+  const first = dragging.ids[0];
+  const one = dragging.ids.length === 1 ? store.timeline.messages.find((m) => m.id === first) : undefined;
+  const label = one ? (one.content.kind === "text" ? one.content.text : one.content.file.name) : counted(dragging.ids.length, "message", "messages");
+  return (
+    <div className="drag-ghost" ref={ghost} aria-hidden="true">
+      <Icon name={dragging.ids.length > 1 ? "copy" : "chat"} />
+      <span className="drag-ghost-label">{label}</span>
+    </div>
+  );
+}
+
+/** Over the page while files from Explorer are dragged anywhere but a sidebar entry. */
+function DropOverlay() {
+  const store = useStore();
+  if (store.dragging?.what !== "files" || store.dragOver !== null) return null;
+  return (
+    <div className="drop" aria-hidden="true">
+      <span className="drop-label">
+        <Icon name="drop" size={20} />
+        Send to {recipientName(store.conversation, store.devices)}
+      </span>
+    </div>
+  );
+}
+
 function useShortcuts(store: Store) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented && store.selection.ids.size > 0 && !document.querySelector("dialog[open]")) {
+        store.clearSelection();
+        return;
+      }
       if (!e.ctrlKey || e.altKey || e.metaKey) return;
       const key = e.key.toLowerCase();
+      const digit = Number(key);
       if (key === "f") {
         e.preventDefault();
         document.getElementById(searchFieldId)?.focus();
@@ -93,9 +159,11 @@ function useShortcuts(store: Store) {
         e.preventDefault();
         store.go("chat");
         store.attachFiles().catch((failure: unknown) => store.report(userText(failure)));
-      } else if (key === "1" || key === "2" || key === "3") {
+      } else if (Number.isInteger(digit) && digit >= 1 && digit <= entryShortcuts) {
+        const device = store.otherDevices[digit - 2];
+        if (digit !== 1 && !device) return;
         e.preventDefault();
-        store.go(key === "1" ? "chat" : key === "2" ? "images" : "files");
+        store.open(device ? withDevice(device.id) : everyone);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -103,28 +171,68 @@ function useShortcuts(store: Store) {
   }, [store]);
 }
 
+/** Files from Explorer go to the sidebar entry they are dropped on, or anywhere else to the open conversation. */
+function useFileDrops(store: Store) {
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let gone = false;
+    store.host
+      .onDrag((drag) => {
+        switch (drag.kind) {
+          case "over":
+            store.dragFilesOver(entryAt(drag.at.x, drag.at.y));
+            break;
+          case "drop":
+            void store.dropFiles(drag.paths, entryAt(drag.at.x, drag.at.y));
+            break;
+          case "leave":
+            store.endDrag();
+            break;
+        }
+      })
+      .then(
+        (unlisten) => {
+          if (gone) unlisten();
+          else stop = unlisten;
+        },
+        (failure: unknown) => store.report(`Files dropped on the window cannot be sent. ${userText(failure)}`),
+      );
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  }, [store]);
+}
+
+/** The user may have changed the network or the firewall while the window was in the background. */
+function useFirewallOnFocus(store: Store) {
+  useEffect(() => {
+    const onFocus = () => void store.refreshFirewall();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [store]);
+}
+
 function Main() {
   const store = useStore();
   useShortcuts(store);
+  useFileDrops(store);
+  useFirewallOnFocus(store);
+  const classes = ["window", store.dragging?.what === "messages" ? "is-dragging-messages" : ""].filter(Boolean).join(" ");
   return (
-    <div className="window">
+    <div className={classes}>
       <Sidebar />
       <main className="main">
         <Header />
         <Problems />
         <div className="page">
           <Page />
+          <Notice />
         </div>
-        {store.dragging && (
-          <div className="drop" aria-hidden="true">
-            <span className="drop-label">
-              <Icon name="drop" size={20} />
-              Send to every device
-            </span>
-          </div>
-        )}
+        <DropOverlay />
       </main>
       {store.viewing && <Viewer />}
+      <DragGhost />
     </div>
   );
 }

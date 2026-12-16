@@ -47,6 +47,66 @@ export function plot(title: string, seed: number) {
 </svg>`);
 }
 
+/** A frame of a video as its poster: a dark scan with a title, `width` by `height`. */
+export function videoFrame(title: string, seed: number, width: number, height: number) {
+  const hue = hues[seed % hues.length];
+  const rows = Array.from({ length: 24 }, (_, i) => {
+    const y = ((i + 0.5) / 24) * height;
+    const spread = Math.exp(-(((i - 12) / 6) ** 2));
+    return `<rect x="${width * (0.5 - spread * 0.35)}" y="${y - height / 60}" width="${width * spread * 0.7}" height="${height / 30}" rx="${height / 60}" fill="${hue}" opacity="${(0.25 + spread * 0.6).toFixed(2)}"/>`;
+  }).join("");
+  return dataUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
+<rect width="${width}" height="${height}" fill="#101418"/>
+${rows}
+<text x="${width * 0.06}" y="${height * 0.12}" font-size="${Math.round(Math.min(width, height) * 0.07)}" fill="#e8eef2" font-family="Segoe UI, sans-serif">${title}</text>
+</svg>`);
+}
+
+/**
+ * A short WebM a browser can play, drawn and recorded here, since the demo reads no files; `null`
+ * where the browser cannot record one.
+ */
+export async function playableVideo(seconds: number): Promise<string | null> {
+  if (typeof MediaRecorder === "undefined") return null;
+  const type = ["video/webm;codecs=vp8", "video/webm", "video/mp4"].find((t) => MediaRecorder.isTypeSupported(t));
+  const canvas = document.createElement("canvas");
+  canvas.width = 640;
+  canvas.height = 360;
+  const context = canvas.getContext("2d");
+  if (type === undefined || context === null) return null;
+  const recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: type });
+  const chunks: Blob[] = [];
+  recorder.ondataavailable = (e) => chunks.push(e.data);
+  const stopped = new Promise<void>((resolve) => (recorder.onstop = () => resolve()));
+  let frame = 0;
+  const draw = () => {
+    context.fillStyle = "#101418";
+    context.fillRect(0, 0, 640, 360);
+    context.strokeStyle = "#1a73d9";
+    context.lineWidth = 4;
+    context.beginPath();
+    for (let x = 0; x <= 640; x += 4) {
+      const y = 180 - Math.sin(x / 40 - frame / 4) * Math.exp(-x / 500) * 120;
+      if (x === 0) context.moveTo(x, y);
+      else context.lineTo(x, y);
+    }
+    context.stroke();
+    context.fillStyle = "#e8eef2";
+    context.font = "28px Segoe UI, sans-serif";
+    context.fillText("Beam sweep", 32, 48);
+    frame += 1;
+  };
+  draw();
+  // A timer rather than animation frames, which a hidden tab does not get.
+  const timer = setInterval(draw, 33);
+  recorder.start();
+  await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+  recorder.stop();
+  clearInterval(timer);
+  await stopped;
+  return URL.createObjectURL(new Blob(chunks, { type }));
+}
+
 /** Not a readable code: only something that looks like one, for the pairing page. */
 export function fakeQr(seed: string) {
   const size = 25;

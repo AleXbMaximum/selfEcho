@@ -1,6 +1,6 @@
 // The words and numbers the interface shows. It formats what the core decided and adds nothing.
 
-import type { Activity, Device, DeviceSettings, Flow, Message, Platform, Totals } from "../bindings";
+import type { Activity, Device, Filter, Flow, Message, Platform } from "../bindings";
 
 /** Where days begin and how times read. Tests pass a fixed one; the window uses `systemCalendar()`. */
 export interface Calendar {
@@ -188,32 +188,39 @@ export function platformName(platform: Platform) {
 }
 
 /** The folder against its limit: "4.2 GB of 20 GB", or "4.2 GB used" when it has none. */
-export function spaceUsed(totals: Totals, settings: DeviceSettings) {
-  if (settings.folderLimit === null) return `${size(totals.folderBytes)} used`;
-  return `${size(totals.folderBytes)} of ${size(settings.folderLimit)}`;
+export function spaceUsed(folderBytes: number, folderLimit: number | null) {
+  if (folderLimit === null) return `${size(folderBytes)} used`;
+  return `${size(folderBytes)} of ${size(folderLimit)}`;
 }
 
-function count(n: number, noun: string) {
-  return n === 1 ? `1 ${noun}` : `${n} ${noun}s`;
+/** "1 message", "3 messages". */
+export function counted(n: number, one: string, many: string) {
+  return n === 1 ? `1 ${one}` : `${n} ${many}`;
 }
 
-function flow(flow: Flow) {
-  const files = count(flow.files, "file");
+/** "Receiving 2 files, 34 of 120 MB"; `null` while nothing moves that way. */
+function flow(flow: Flow, verb: string) {
+  if (flow.files === 0) return null;
+  const files = `${verb} ${counted(flow.files, "file", "files")}`;
   return flow.totalBytes > 0 ? `${files}, ${part(flow.doneBytes, flow.totalBytes)}` : files;
 }
 
 /**
- * What this device is doing for the group, in one phrase: "Receiving 2 files, 34 of 120 MB",
- * "3 messages waiting for delivery", or with several going on, each after a semicolon.
+ * What this device is doing for the group, as one phrase: "Receiving 2 files, 34 of 120 MB",
+ * "Sending 1 file, 3 of 9 MB", "3 messages waiting for delivery" or "Up to date". Several at once
+ * join with semicolons in that order, so the commas inside each part stay readable.
  */
 export function activityPhrase(activity: Activity, paused: boolean) {
-  const doing: string[] = [];
-  if (activity.receiving.files > 0) doing.push(`receiving ${flow(activity.receiving)}`);
-  if (activity.sending.files > 0) doing.push(`sending ${flow(activity.sending)}`);
-  if (activity.undelivered > 0) doing.push(`${count(activity.undelivered, "message")} waiting for delivery`);
-  const phrase = doing.join("; ");
-  if (phrase === "") return paused ? "Paused" : "Up to date";
-  return phrase.charAt(0).toUpperCase() + phrase.slice(1);
+  const parts: string[] = [];
+  if (paused) parts.push("Paused");
+  const receiving = flow(activity.receiving, "Receiving");
+  if (receiving !== null) parts.push(receiving);
+  const sending = flow(activity.sending, "Sending");
+  if (sending !== null) parts.push(sending);
+  if (activity.undelivered > 0) parts.push(`${counted(activity.undelivered, "message", "messages")} waiting for delivery`);
+  const [first, ...rest] = parts;
+  if (first === undefined) return "Up to date";
+  return [first, ...rest.map((p) => p.charAt(0).toLowerCase() + p.slice(1))].join("; ");
 }
 
 /** The mark of a direct message where everyone's messages show too; `null` for a message to everyone. */
@@ -229,4 +236,36 @@ export function videoLength(ms: number) {
   const minutes = Math.floor((seconds % 3600) / 60);
   const rest = String(seconds % 60).padStart(2, "0");
   return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${rest}` : `${minutes}:${rest}`;
+}
+
+/** The name of a filter where it is chosen. */
+export function filterName(filter: Filter) {
+  switch (filter) {
+    case "everything":
+      return "All";
+    case "images":
+      return "Images";
+    case "videos":
+      return "Videos";
+    case "pdfs":
+      return "PDFs";
+    case "otherFiles":
+      return "Other files";
+  }
+}
+
+/** What an empty timeline says: "No messages yet", "No videos with Lab PC yet". `deviceName` is `null` for All. */
+export function emptyTimeline(filter: Filter, deviceName: string | null) {
+  const what = { everything: "messages", images: "images", videos: "videos", pdfs: "PDFs", otherFiles: "other files" }[filter];
+  return deviceName === null ? `No ${what} yet` : `No ${what} with ${deviceName} yet`;
+}
+
+/**
+ * The confirmation after a drop or Send to: "Sent 2 messages to Lab PC", or "Sent 1 of 3 files to
+ * everyone" when the rest failed. `to` is the recipient as `recipientName` words it.
+ */
+export function sent(done: number, total: number, what: "messages" | "files", to: string) {
+  const [one, many] = what === "messages" ? ["message", "messages"] : ["file", "files"];
+  const count = done === total ? counted(total, one, many) : `${done} of ${counted(total, one, many)}`;
+  return `Sent ${count} to ${to}`;
 }

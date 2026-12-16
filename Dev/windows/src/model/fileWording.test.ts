@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FileCard, Here } from "../bindings";
-import { actionShortTitle, actionTitle, type FileAction, fileAction, fileListing, fileStatus } from "./fileWording";
+import { actionShortTitle, actionTitle, type FileAction, fileAction, fileStatus } from "./fileWording";
 import { advance, startProgress } from "./progress";
 import { card, utc } from "./testMessages";
 
@@ -49,27 +49,6 @@ describe("fileStatus", () => {
     ];
     for (const [name, file, holders, progress, text] of cases) {
       expect(fileStatus(file, progress, holders, now, utc), name).toBe(text);
-    }
-  });
-});
-
-describe("fileListing", () => {
-  const fig = (here: Here) => card(here, { size: 1_400_000 });
-
-  it("says who sent it and where it is", () => {
-    const cases: [string, Here, string[], boolean, string][] = [
-      ["only here", { kind: "yes", path: "x" }, [], false, "1.4 MB from Mac. Only here"],
-      ["also elsewhere, kept", { kind: "yes", path: "x" }, ["iPhone", "Mac"], true, "1.4 MB from Mac. Also on iPhone and Mac, kept"],
-      ["arriving", { kind: "arriving", done: 0 }, [], false, "1.4 MB from Mac. Arriving now"],
-      ["waiting", { kind: "waiting" }, [], false, "1.4 MB from Mac. Waiting to arrive"],
-      ["not saved", { kind: "notSaved" }, [], false, "1.4 MB from Mac. Not saved here"],
-      ["not saved, elsewhere", { kind: "notSaved" }, ["Mac"], false, "1.4 MB from Mac. Not saved here, on Mac"],
-      ["removed", { kind: "removed", deletesAtMs: now + 3 * dayMs }, [], false, "1.4 MB from Mac. Removed here, can be put back until Dec 9"],
-      ["cleaned, still elsewhere", { kind: "cleaned", atMs: now - 14 * dayMs }, ["Mac"], false, "1.4 MB from Mac. Cleaned up here on Nov 22, still on Mac"],
-      ["gone", { kind: "gone" }, [], false, "1.4 MB from Mac. Moved or deleted here"],
-    ];
-    for (const [name, here, holders, kept, text] of cases) {
-      expect(fileListing(fig(here), "Mac", kept, holders, now, utc), name).toBe(text);
     }
   });
 });

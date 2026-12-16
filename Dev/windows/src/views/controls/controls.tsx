@@ -236,6 +236,8 @@ export function EmptyState({ icon, title, text, children }: { icon: IconName; ti
 }
 
 export interface MenuItem {
+  /** Tells apart items with the same label, such as two devices with one name. */
+  readonly key?: string;
   readonly label: string;
   readonly icon?: IconName;
   readonly run: () => void;
@@ -330,7 +332,13 @@ export function Menu({
       aria-label={label}
       style={place ?? { left: at.x, top: at.y, visibility: "hidden" }}
       onKeyDown={onKeyDown}
-      onContextMenu={(e) => e.preventDefault()}
+      // A portal passes React events on to the component that opened it, which is often a message
+      // that reacts to presses and right clicks of its own.
+      onPointerDown={(e) => e.stopPropagation()}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
     >
       {sections.map((section, index) => (
         <div key={section.label ?? index} className="menu-section" role="group" aria-label={section.label}>
@@ -341,7 +349,7 @@ export function Menu({
           )}
           {section.items.map((item) => (
             <button
-              key={item.label}
+              key={item.key ?? item.label}
               type="button"
               role="menuitem"
               tabIndex={-1}

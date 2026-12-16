@@ -1,46 +1,63 @@
-import type { Device } from "../../bindings";
+import type { Conversation, Device } from "../../bindings";
+import { conversationKey, everyone, sameConversation, withDevice } from "../../model/conversation";
 import { deviceStatus } from "../../model/format";
 import type { PageId } from "../../model/store";
 import { Icon, type IconName, PlatformIcon } from "../controls/Icon";
-import { FileName, InlineError } from "../controls/controls";
+import { InlineError } from "../controls/controls";
 import { useAttempt, useStore } from "../useStore";
 
-function NavItem({ page, icon, label, count }: { page: PageId; icon: IconName; label: string; count?: number }) {
+/** Ctrl and a digit open the entries in order: Ctrl+1 is All, Ctrl+2 the first device. */
+export const entryShortcuts = 9;
+
+function NavItem({ page, icon, label }: { page: PageId; icon: IconName; label: string }) {
   const store = useStore();
   const current = store.page === page && store.search.trim() === "";
   return (
-    <button
-      type="button"
-      className="nav-item"
-      aria-current={current ? "page" : undefined}
-      onClick={() => store.go(page)}
-    >
+    <button type="button" className="nav-item" aria-current={current ? "page" : undefined} onClick={() => store.go(page)}>
       <Icon name={icon} />
       <span className="nav-label">{label}</span>
-      {count !== undefined && <span className="nav-count">{count}</span>}
     </button>
   );
 }
 
-/** A dot for the state the core reports: here or online, away with messages to catch up, or away. */
-function dotClass(device: Device) {
-  if (device.isThis || device.online) return "dot dot-online";
+/** A dot for the state the core reports: online, away with messages to catch up, or away. */
+export function dotClass(device: Device) {
+  if (device.online) return "dot dot-online";
   return device.behind > 0 ? "dot dot-behind" : "dot dot-away";
 }
 
-function DeviceRow({ device, folder }: { device: Device; folder: string | null }) {
+/**
+ * Opens its conversation, and takes what is dragged onto it: files for that device, or messages
+ * from another conversation. `device` is `null` for All.
+ */
+function Entry({ conversation, device, position }: { conversation: Conversation; device: Device | null; position: number }) {
+  const store = useStore();
+  const open = store.page === "chat" && store.search.trim() === "" && sameConversation(store.conversation, conversation);
+  const dragging = store.dragging !== null;
+  const takes = dragging && store.takesDrop(conversation);
+  const target = takes && store.dragOver !== null && sameConversation(store.dragOver, conversation);
+  const name = device?.name ?? "All";
+  const status = target ? "Drop to send here" : device ? deviceStatus(device) : null;
+  const classes = ["entry", target ? "is-target" : "", dragging && !takes ? "refuses" : ""].filter(Boolean).join(" ");
+  const shortcut = position < entryShortcuts ? ` (Ctrl+${position + 1})` : "";
   return (
-    <li className="device">
-      <PlatformIcon platform={device.platform} />
-      <span className="device-text">
-        <span className="device-name">{device.name}</span>
-        <span className="device-status">
-          <span className={dotClass(device)} aria-hidden="true" />
-          {deviceStatus(device)}
-        </span>
-        {folder !== null && <FileName name={folder} className="mono device-folder" />}
+    <button
+      type="button"
+      className={classes}
+      data-conversation={conversationKey(conversation)}
+      aria-current={open ? "page" : undefined}
+      title={device ? `Messages with ${name} only${shortcut}` : `Everything, to and from every device${shortcut}`}
+      onClick={() => store.open(conversation)}
+    >
+      <span className="entry-icon">
+        {device ? <PlatformIcon platform={device.platform} size={20} /> : <Icon name="chat" size={20} />}
+        {device && <span className={`${dotClass(device)} entry-dot`} aria-hidden="true" />}
       </span>
-    </li>
+      <span className="entry-text">
+        <span className="entry-name">{name}</span>
+        {status !== null && <span className="entry-status">{status}</span>}
+      </span>
+    </button>
   );
 }
 
@@ -61,22 +78,31 @@ function PausedLine() {
   );
 }
 
+/** All, then each other device; this device has no entry, since it is where the window is. */
 export function Sidebar() {
   const store = useStore();
-  const totals = store.totals;
+  const others = store.otherDevices;
   return (
-    <nav className="sidebar" aria-label="selfEcho">
-      <div className="nav-group">
-        <NavItem page="chat" icon="chat" label="Chat" />
-        <NavItem page="images" icon="image" label="Images" count={totals?.images} />
-        <NavItem page="files" icon="folder" label="Files" count={totals?.otherFiles} />
-      </div>
-      <h2 className="nav-heading">Devices</h2>
-      <ul className="devices" aria-label="Devices">
-        {store.devices.map((device) => (
-          <DeviceRow key={device.id} device={device} folder={device.isThis ? (store.settings?.folder ?? null) : null} />
-        ))}
+    <nav className="sidebar" aria-label="Conversations">
+      <ul className="entries">
+        <li>
+          <Entry conversation={everyone} device={null} position={0} />
+        </li>
       </ul>
+      {others.length > 0 && (
+        <>
+          <h2 className="nav-heading" id="devices-heading">
+            Devices
+          </h2>
+          <ul className="entries" aria-labelledby="devices-heading">
+            {others.map((device, index) => (
+              <li key={device.id}>
+                <Entry conversation={withDevice(device.id)} device={device} position={index + 1} />
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       <div className="sidebar-end">
         {store.paused && <PausedLine />}
         <NavItem page="addDevice" icon="plus" label="Add a device" />

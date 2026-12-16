@@ -1,41 +1,41 @@
-import { day, time } from "../../model/format";
+import { useState } from "react";
+import type { FileCard, Message } from "../../bindings";
+import { day, time, videoLength } from "../../model/format";
 import { actionTitle, fileAction, fileStatus } from "../../model/fileWording";
 import { Icon } from "../controls/Icon";
 import { CopyButton, Dialog, InlineError } from "../controls/controls";
 import { ArrivingBar, KeepButton, perform, Preview } from "../messages/fileParts";
-import { useAttempt, useStore } from "../useStore";
+import { type Attempts, useAttempt, useStore } from "../useStore";
 
-/** An image, large, with the text read from it and what can be done with its file. */
+/** An image large, or a video playing, with what can be done with its file. */
 export function Viewer() {
   const store = useStore();
   const tries = useAttempt();
   const viewing = store.viewing;
   if (!viewing) return null;
   const message = store.current(viewing);
-  if (message.content.kind !== "file") throw new Error("The viewer shows only images.");
+  if (message.content.kind !== "file") throw new Error("The viewer shows only images and videos.");
   const file = message.content.file;
-  const info = file.image;
-  if (!info) throw new Error("The viewer shows only images.");
   const action = fileAction(file.here);
   const platform = store.host.info.platform;
-  const text = info.text;
+  const text = file.image?.text ?? null;
   const lines = text === null ? [] : text.split("\n").filter((line) => line.trim() !== "");
-  const title = `${file.name} from ${message.fromName}`;
   const close = () => store.view(null);
   return (
-    <Dialog label={title} className="viewer" onClose={close}>
+    <Dialog label={`${file.name} from ${message.fromName}`} className="viewer" onClose={close}>
       <header className="viewer-header">
         <div className="viewer-title">
           <h2>{file.name}</h2>
           <span>
             {message.fromName}, {day(message.atMs)} {time(message.atMs)}
+            {file.video && `, ${videoLength(file.video.durationMs)}`}
           </span>
         </div>
         {action.kind === "show" && (
           <>
             <button type="button" className="button" onClick={() => tries.attempt(() => store.openFile(action.path))}>
               <Icon name="open" />
-              Open
+              <span className="wide-only">Open</span>
             </button>
             <button
               type="button"
@@ -56,7 +56,11 @@ export function Viewer() {
       </header>
       <div className="viewer-body">
         <div className="viewer-stage">
-          <Preview message={message} name={file.name} fit="contain" />
+          {file.kind === "video" ? (
+            <VideoStage key={message.id} message={message} file={file} tries={tries} />
+          ) : (
+            <Preview message={message} name={file.name} fit="contain" />
+          )}
         </div>
         <aside className="viewer-aside">
           {text !== null && lines.length > 0 && (
@@ -88,5 +92,51 @@ export function Viewer() {
         </aside>
       </div>
     </Dialog>
+  );
+}
+
+/**
+ * The video from the host once it is here, and until then its poster. What WebView2 cannot decode,
+ * such as HEVC from an iPhone without the codec installed, opens in the default player instead.
+ */
+function VideoStage({ message, file, tries }: { message: Message; file: FileCard; tries: Attempts }) {
+  const store = useStore();
+  const [cannotPlay, setCannotPlay] = useState(false);
+  const here = file.here;
+  if (here.kind !== "yes") {
+    return file.video ? (
+      <Preview message={message} name={file.name} fit="contain" />
+    ) : (
+      <p className="stage-note">
+        <Icon name="video" size={32} />
+        The video plays here once it is on this device.
+      </p>
+    );
+  }
+  if (cannotPlay) {
+    return (
+      <div className="stage-note" role="alert">
+        <Icon name="video" size={32} />
+        <p>This video can't play here.</p>
+        <button type="button" className="button accent" onClick={() => tries.attempt(() => store.openFile(here.path))}>
+          <Icon name="open" />
+          Open
+        </button>
+      </div>
+    );
+  }
+  return (
+    <video
+      className="viewer-video"
+      src={store.fileUrl(message)}
+      poster={file.video ? store.previewUrl(message) : undefined}
+      controls
+      autoPlay
+      onError={() => setCannotPlay(true)}
+      // Chromium can play the sound of a video whose picture it cannot decode without reporting an error.
+      onLoadedMetadata={(e) => {
+        if (e.currentTarget.videoWidth === 0) setCannotPlay(true);
+      }}
+    />
   );
 }
