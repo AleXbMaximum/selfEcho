@@ -40,6 +40,12 @@ targets:
         NSLocalNetworkUsageDescription: selfEcho finds your other computers and your phone on this network and sends messages and files straight to them.
         NSBonjourServices:
           - _selfecho._tcp
+        # Messages dragged from the timeline onto a conversation (`UTType.selfEchoMessages`).
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.xuanbomiao.selfecho.messages
+            UTTypeDescription: selfEcho messages
+            UTTypeConformsTo:
+              - public.data
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.xuanbomiao.selfecho

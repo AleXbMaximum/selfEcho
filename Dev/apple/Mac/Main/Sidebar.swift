@@ -28,15 +28,32 @@ struct Sidebar: View {
         .listStyle(.sidebar)
         .scrollEdgeEffectStyle(.soft, for: .bottom)
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            Button {
-                actions.addDevice()
-            } label: {
-                Label("Add a device", systemImage: "plus")
-                    .frame(maxWidth: .infinity)
+            VStack(spacing: 10) {
+                if store.isPaused {
+                    PausedLine(store: store)
+                }
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button {
+                            actions.addDevice()
+                        } label: {
+                            Label("Add a device", systemImage: "plus")
+                                .frame(maxWidth: .infinity)
+                        }
+                        Button {
+                            actions.openSettings()
+                        } label: {
+                            Label("Settings", systemImage: "gearshape")
+                                .labelStyle(.iconOnly)
+                        }
+                        .buttonBorderShape(.circle)
+                        .help("Settings")
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                }
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
         }
@@ -89,11 +106,11 @@ struct ConversationDrop: DropDelegate {
     }
 
     func dropEntered(info: DropInfo) {
-        target = conversation
+        if validateDrop(info: info) { target = conversation }
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .copy)
+        DropProposal(operation: validateDrop(info: info) ? .copy : .forbidden)
     }
 
     func dropExited(info: DropInfo) {
@@ -117,6 +134,44 @@ struct ConversationDrop: DropDelegate {
         }
         DroppedFiles.load(info.itemProviders(for: [.fileURL])) { urls in actions.send(urls, to: conversation) }
         return true
+    }
+}
+
+/// While paused, why messages wait, and the way to resume.
+struct PausedLine: View {
+    let store: SelfEchoStore
+    @State private var error: String?
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: SelfEchoMetrics.tileRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Paused. Messages you send go out when you resume.", systemImage: "pause.circle")
+                .font(.callout)
+                .lineLimit(3)
+            Button("Resume") {
+                Task {
+                    do {
+                        try await store.setPaused(false)
+                        error = nil
+                    } catch {
+                        self.error = userMessage(for: error)
+                    }
+                }
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            if let error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.12), in: shape)
+        .overlay(shape.strokeBorder(.orange.opacity(0.24), lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
     }
 }
 

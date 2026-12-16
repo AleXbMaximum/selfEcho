@@ -11,6 +11,7 @@ final class DemoCore: SelfEchoProtocol {
         var settings: DeviceSettings
         var removed: [RemovedFile]
         var nearby: [Nearby]
+        var activity = DemoCore.idle
         var paused = false
         var nextID = 0
     }
@@ -19,17 +20,27 @@ final class DemoCore: SelfEchoProtocol {
     private let state: Mutex<State>
     private let scratch: URL
 
-    init(listener: any Listener, alone: Bool, folder: String) {
+    /// Writes the files the messages point at first. With `plays`, what this device is doing and
+    /// the phone's connection change every few seconds, so each state shows in turn.
+    static func make(listener: any Listener, alone: Bool, folder: String, plays: Bool) async -> DemoCore {
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "SelfEchoDemo")
+        let files = alone ? nil : await DemoFixtures.files(in: scratch)
+        let core = DemoCore(listener: listener, alone: alone, folder: folder, scratch: scratch, files: files)
+        if plays { core.play() }
+        return core
+    }
+
+    private init(listener: any Listener, alone: Bool, folder: String, scratch: URL, files: DemoFixtures.Files?) {
         self.listener = listener
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        scratch = FileManager.default.temporaryDirectory.appending(path: "SelfEchoDemo")
-        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        let settings = DeviceSettings(name: "MacBook Pro", folder: folder, saveFiles: true, saveLimit: nil,
-                                      fileDays: 30, folderLimit: 20_000_000_000, messageDays: 365)
+        self.scratch = scratch
+        let now = Self.now
+        let settings = DeviceSettings(name: DemoFixtures.names[DemoFixtures.mac]!, folder: folder, saveFiles: true,
+                                      saveLimit: nil, fileDays: 30, folderLimit: 20_000_000_000, messageDays: 365)
         let day: Int64 = 24 * 3600 * 1000
-        state = Mutex(State(
+        let messages = files.map { DemoFixtures.messages(now: now, files: $0) } ?? []
+        var initial = State(
             devices: DemoFixtures.devices(alone: alone, now: now),
-            messages: alone ? [] : DemoFixtures.messages(now: now, folder: folder, scratch: scratch),
+            messages: messages,
             settings: settings,
             removed: alone ? [] : [
                 RemovedFile(hash: "r1", name: "sweep_5MHz.mat", size: 640_000_000, deletesAtMs: now + 3 * day),
@@ -37,7 +48,9 @@ final class DemoCore: SelfEchoProtocol {
                 RemovedFile(hash: "r3", name: "notes_1102.pdf", size: 40_000_000, deletesAtMs: now + 6 * day),
             ],
             nearby: [Nearby(id: "d-imac", name: "Studio iMac", isInviting: true)]
-        ))
+        )
+        initial.activity.undelivered = UInt64(messages.filter { $0.isMine && !$0.waitingFor.isEmpty }.count)
+        state = Mutex(initial)
     }
 
     private func emit(_ events: Event...) {
@@ -45,6 +58,87 @@ final class DemoCore: SelfEchoProtocol {
     }
 
     private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    private static let still = Flow(files: 0, doneBytes: 0, totalBytes: 0)
+    private static let idle = Activity(receiving: still, sending: still, undelivered: 0)
+
+    // MARK: What plays
+
+    private struct Step {
+        let activity: Activity
+        /// The phone's connection: online, messages to catch up, and whether it just left.
+        let phoneOnline: Bool
+        let phoneBehind: UInt64
+        let seconds: Double
+    }
+
+    private static func steps() -> [Step] {
+        let idle = still
+        let megabyte: UInt64 = 1_000_000
+        var steps: [Step] = []
+        for part in 0...10 {
+            let done = (34 + UInt64(part) * 86 / 10) * megabyte
+            steps.append(Step(activity: Activity(receiving: Flow(files: 2, doneBytes: done, totalBytes: 120 * megabyte),
+                                                 sending: idle, undelivered: 0),
+                              phoneOnline: false, phoneBehind: 0, seconds: part == 0 ? 2 : 0.5))
+        }
+        steps.append(Step(activity: Activity(receiving: Flow(files: 2, doneBytes: 110 * megabyte, totalBytes: 120 * megabyte),
+                                             sending: Flow(files: 1, doneBytes: 3 * megabyte, totalBytes: 9 * megabyte),
+                                             undelivered: 3),
+                          phoneOnline: false, phoneBehind: 3, seconds: 4))
+        for part in 3...9 {
+            steps.append(Step(activity: Activity(receiving: idle,
+                                                 sending: Flow(files: 1, doneBytes: UInt64(part) * megabyte, totalBytes: 9 * megabyte),
+                                                 undelivered: 0),
+                              phoneOnline: true, phoneBehind: 3, seconds: part == 3 ? 2 : 0.5))
+        }
+        steps.append(Step(activity: Activity(receiving: idle, sending: idle, undelivered: 3),
+                          phoneOnline: false, phoneBehind: 3, seconds: 4))
+        steps.append(Step(activity: Self.idle, phoneOnline: true, phoneBehind: 0, seconds: 5))
+        return steps
+    }
+
+    private func play() {
+        Task.detached { [weak self] in
+            while true {
+                for step in Self.steps() {
+                    guard let self else { return }
+                    self.take(step)
+                    try? await Task.sleep(for: .seconds(step.seconds))
+                }
+            }
+        }
+    }
+
+    private func take(_ step: Step) {
+        let changed = state.withLock { state -> (activity: Activity?, devices: Bool) in
+            guard !state.paused else { return (nil, false) }
+            var devices = false
+            if let index = state.devices.firstIndex(where: { $0.id == DemoFixtures.phone }) {
+                var phone = state.devices[index]
+                if phone.online && !step.phoneOnline { phone.lastSeenMs = Self.now }
+                phone.online = step.phoneOnline
+                phone.behind = step.phoneBehind
+                if phone != state.devices[index] {
+                    state.devices[index] = phone
+                    devices = true
+                }
+            }
+            guard state.activity != step.activity else { return (nil, devices) }
+            state.activity = step.activity
+            return (step.activity, devices)
+        }
+        if changed.devices { emit(.devices) }
+        if let activity = changed.activity { emit(.activity(activity: activity)) }
+    }
+
+    /// Shows what this device is doing, as `Event::Activity` would. For snapshots.
+    func act(_ activity: Activity) {
+        state.withLock { $0.activity = activity }
+        emit(.activity(activity: activity))
+    }
+
+    // MARK: The core's calls
 
     private static func matches(_ conversation: Conversation, _ filter: Filter, _ message: Message) -> Bool {
         if case .with(let device) = conversation {
@@ -98,7 +192,7 @@ final class DemoCore: SelfEchoProtocol {
     }
 
     private func append(_ content: Content, to: String?) throws -> Message {
-        let message = try state.withLock { state in
+        let (message, activity) = try state.withLock { state in
             var recipient: Recipient?
             if let to {
                 guard let device = state.devices.first(where: { $0.id == to && !$0.isThis }) else {
@@ -112,9 +206,11 @@ final class DemoCore: SelfEchoProtocol {
                                   to: recipient, isMine: true, atMs: Self.now, content: content, kept: false,
                                   waitingFor: waiting)
             state.messages.append(message)
-            return message
+            if !waiting.isEmpty { state.activity.undelivered += 1 }
+            return (message, waiting.isEmpty ? nil : state.activity)
         }
         emit(.added(messages: [message]))
+        if let activity { emit(.activity(activity: activity)) }
         return message
     }
 
@@ -139,10 +235,10 @@ final class DemoCore: SelfEchoProtocol {
         case nil:
             break
         }
-        // Only the core knows the kinds that are not told by a preview.
-        let kind: FileKind = image != nil ? .image : video != nil ? .video : .other
-        let card = FileCard(hash: "h-\(UUID().uuidString)", name: URL(filePath: path).lastPathComponent, size: size,
-                            kind: kind, image: image, video: video, here: .yes(path: path), holders: [], canGet: false)
+        let name = URL(filePath: path).lastPathComponent
+        let card = FileCard(hash: "h-\(UUID().uuidString)", name: name, size: size,
+                            kind: DemoFixtures.kind(name: name, image: image != nil, video: video != nil),
+                            image: image, video: video, here: .yes(path: path), holders: [], canGet: false)
         defer { emit(.totals) }
         return try append(.file(file: card), to: to)
     }
@@ -161,9 +257,7 @@ final class DemoCore: SelfEchoProtocol {
     }
 
     func activity() throws -> Activity {
-        let undelivered = state.withLock { $0.messages.filter { $0.isMine && !$0.waitingFor.isEmpty }.count }
-        let idle = Flow(files: 0, doneBytes: 0, totalBytes: 0)
-        return Activity(receiving: idle, sending: idle, undelivered: UInt64(undelivered))
+        state.withLock { $0.activity }
     }
 
     private func updateFile(_ hash: String, _ change: (inout FileCard) -> Void) -> [Message] {
@@ -218,8 +312,14 @@ final class DemoCore: SelfEchoProtocol {
     }
 
     func putBack(hash: String) throws {
-        state.withLock { $0.removed.removeAll { $0.hash == hash } }
-        emit(.totals)
+        let name = state.withLock { state -> String? in
+            let file = state.removed.first { $0.hash == hash }
+            state.removed.removeAll { $0.hash == hash }
+            return file?.name
+        }
+        guard let name else { throw SelfEchoError.NotFound(message: "That file can no longer be put back.") }
+        let path = scratch.appending(path: name).path
+        emit(.changed(messages: updateFile(hash) { $0.here = .yes(path: path) }), .totals)
     }
 
     func devices() throws -> [Device] {
@@ -288,13 +388,30 @@ final class DemoCore: SelfEchoProtocol {
         }
     }
 
+    /// Ends a pause: the others are back, and what waited for them starts moving with the next step.
     func start() throws {
-        state.withLock { $0.paused = false }
+        state.withLock { state in
+            state.paused = false
+            for index in state.devices.indices where !state.devices[index].isThis && state.devices[index].id != DemoFixtures.phone {
+                state.devices[index].online = true
+            }
+        }
         emit(.devices)
     }
 
+    /// Disconnects from the others, as the core does: nothing moves, and messages wait.
     func pause() {
-        state.withLock { $0.paused = true }
+        let activity = state.withLock { state -> Activity in
+            state.paused = true
+            let now = Self.now
+            for index in state.devices.indices where !state.devices[index].isThis && state.devices[index].online {
+                state.devices[index].online = false
+                state.devices[index].lastSeenMs = now
+            }
+            state.activity = Activity(receiving: Self.still, sending: Self.still, undelivered: state.activity.undelivered)
+            return state.activity
+        }
+        emit(.devices, .activity(activity: activity))
     }
 
     func isPaused() -> Bool {

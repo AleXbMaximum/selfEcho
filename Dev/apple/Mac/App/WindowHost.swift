@@ -9,7 +9,8 @@ final class WindowHost: NSObject, NSWindowDelegate {
     let window: NSWindow
     var onClose: (() -> Void)?
 
-    init(title: String, size: NSSize, minSize: NSSize, autosaveName: String, content: some View) {
+    /// `autosaveName` keeps the window's frame between launches; `nil` keeps nothing.
+    init(title: String, size: NSSize, minSize: NSSize, autosaveName: String?, content: some View) {
         let hosting = NSHostingController(rootView: content)
         hosting.sizingOptions = []
         // Lets `.toolbar`, `.searchable` and `.navigationTitle` reach this AppKit window.
@@ -27,9 +28,13 @@ final class WindowHost: NSObject, NSWindowDelegate {
         window.setContentSize(size)
         window.isReleasedWhenClosed = false
         window.toolbarStyle = .unified
-        window.identifier = autosaveName == "Main" ? Self.mainIdentifier : NSUserInterfaceItemIdentifier(autosaveName)
-        if !window.setFrameUsingName(autosaveName) { window.center() }
-        window.setFrameAutosaveName(autosaveName)
+        if autosaveName == "Main" { window.identifier = Self.mainIdentifier }
+        if let autosaveName {
+            if !window.setFrameUsingName(autosaveName) { window.center() }
+            window.setFrameAutosaveName(autosaveName)
+        } else {
+            window.center()
+        }
         window.delegate = self
     }
 

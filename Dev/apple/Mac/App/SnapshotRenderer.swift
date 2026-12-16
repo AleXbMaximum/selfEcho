@@ -8,6 +8,14 @@ import SwiftUI
 /// needs the Screen Recording permission of whatever launched the app.
 @MainActor
 enum SnapshotRenderer {
+    private struct Scene {
+        let name: String
+        let alone: Bool
+        let conversation: Conversation
+        var filter = Filter.everything
+        let activity: Activity
+    }
+
     static func run(into directory: String) async {
         let folder = URL(filePath: (directory as NSString).expandingTildeInPath)
         do {
@@ -18,24 +26,61 @@ enum SnapshotRenderer {
         }
         guard let delegate = NSApp.delegate as? AppDelegate else { exit(1) }
         NSApp.setActivationPolicy(.regular)
-        let full = await store(alone: false)
-        let alone = await store(alone: true)
+        let (full, fullCore) = await store(alone: false)
+        let (alone, _) = await store(alone: true)
         let actions = delegate.actions
 
-        let scenes: [(String, SelfEchoStore, MainSection)] = [
-            ("chat", full, .chat), ("images", full, .images), ("files", full, .files), ("first-run", alone, .chat),
+        let megabyte: UInt64 = 1_000_000
+        let still = Flow(files: 0, doneBytes: 0, totalBytes: 0)
+        let receiving = Activity(receiving: Flow(files: 2, doneBytes: 34 * megabyte, totalBytes: 120 * megabyte),
+                                 sending: still, undelivered: 0)
+        let sending = Activity(receiving: still, sending: Flow(files: 1, doneBytes: 3 * megabyte, totalBytes: 9 * megabyte),
+                               undelivered: 3)
+        let idle = Activity(receiving: still, sending: still, undelivered: 0)
+        let scenes = [
+            Scene(name: "all", alone: false, conversation: .all, activity: receiving),
+            Scene(name: "device", alone: false, conversation: .with(device: DemoFixtures.pc), activity: sending),
+            Scene(name: "videos", alone: false, conversation: .all, filter: .videos, activity: idle),
+            Scene(name: "images", alone: false, conversation: .all, filter: .images, activity: idle),
+            Scene(name: "pdfs", alone: false, conversation: .all, filter: .pdfs, activity: idle),
+            Scene(name: "first-run", alone: true, conversation: .all, activity: idle),
         ]
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let suffix = appearance == .aqua ? "light" : "dark"
-            for (name, store, section) in scenes {
+            for scene in scenes {
+                let store = scene.alone ? alone : full
+                if !scene.alone { fullCore.act(scene.activity) }
+                await store.show(scene.conversation, filter: scene.filter)
                 for width in [960, 720] {
-                    let navigation = MainNavigation()
-                    navigation.section = section
-                    let view = MainView(store: store, navigation: navigation, actions: actions)
+                    let view = MainView(store: store, navigation: MainNavigation(), actions: actions)
                     await render(view, size: NSSize(width: width, height: 720), appearance: appearance,
-                                 to: folder.appending(path: "\(name)-\(width)-\(suffix).png"))
+                                 to: folder.appending(path: "\(scene.name)-\(width)-\(suffix).png"))
                 }
             }
+            await full.show(.all, filter: .everything)
+            fullCore.act(receiving)
+            let chosen = MainNavigation()
+            let shown = full.timeline.messages.map(\.id)
+            for id in ["fig2", "calibration", "board"] { chosen.selection.click(id, .toggle, shown: shown) }
+            await render(MainView(store: full, navigation: chosen, actions: actions), size: NSSize(width: 960, height: 720),
+                         appearance: appearance, to: folder.appending(path: "selected-960-\(suffix).png"))
+
+            try? await full.setPaused(true)
+            await full.show(.with(device: DemoFixtures.phone), filter: .everything)
+            await render(MainView(store: full, navigation: MainNavigation(), actions: actions), size: NSSize(width: 960, height: 720),
+                         appearance: appearance, to: folder.appending(path: "paused-960-\(suffix).png"))
+            try? await full.setPaused(false)
+            await full.show(.all, filter: .everything)
+
+            if let message = full.timeline.messages.first(where: { $0.id == "sweepVideo" }),
+               case .file(let file) = message.content, case .yes(let path) = file.here {
+                await render(VideoPlayerSheet(video: PlayingVideo(message: message, file: file, url: URL(filePath: path))),
+                             title: file.name, size: NSSize(width: 800, height: 520), appearance: appearance,
+                             to: folder.appending(path: "player-\(suffix).png"))
+            } else {
+                print("The demo has no video to play.")
+            }
+
             let search = MainNavigation()
             search.search = "pitch"
             await render(MainView(store: full, navigation: search, actions: actions), size: NSSize(width: 960, height: 720),
@@ -56,21 +101,21 @@ enum SnapshotRenderer {
         exit(0)
     }
 
-    private static func store(alone: Bool) async -> SelfEchoStore {
+    private static func store(alone: Bool) async -> (SelfEchoStore, DemoCore) {
         let relay = EventRelay()
-        let core = DemoCore(listener: relay, alone: alone, folder: URL.homeDirectory.appending(path: "selfEcho").path)
+        let core = await DemoCore.make(listener: relay, alone: alone,
+                                       folder: URL.homeDirectory.appending(path: "selfEcho").path, plays: false)
         let store = SelfEchoStore(core: core, relay: relay)
         await store.begin()
-        return store
+        return (store, core)
     }
 
     private static func render(_ view: some View, title: String = "selfEcho", size: NSSize, appearance: NSAppearance.Name, to url: URL) async {
         let host = WindowHost(title: title, size: size, minSize: NSSize(width: 600, height: 400),
-                              autosaveName: "Snapshot", content: view)
+                              autosaveName: nil, content: view)
         host.window.appearance = NSAppearance(named: appearance)
-        host.window.setContentSize(size)
         host.window.orderFront(nil)
-        // SwiftUI lays out, loads the image and file lists, and decodes previews over a few passes.
+        // SwiftUI lays out, reads the page, and decodes previews over a few passes.
         try? await Task.sleep(for: .milliseconds(1200))
         // `cacheDisplay` leaves out the sidebar's glass, so the window server draws the window.
         let capture = Process()

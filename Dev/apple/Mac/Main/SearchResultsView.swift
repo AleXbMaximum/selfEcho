@@ -1,0 +1,54 @@
+import SelfEchoCore
+import SelfEchoKit
+import SwiftUI
+
+/// Messages, file names and text in images that contain every word, newest first.
+struct SearchResultsView: View {
+    let store: SelfEchoStore
+    let words: String
+    @State private var results: [Message] = []
+    @State private var searched = false
+    @State private var error: String?
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                if let error {
+                    ErrorLine(text: error, placement: .inline) { self.error = nil }
+                } else if searched && results.isEmpty {
+                    ContentUnavailableView.search(text: words)
+                }
+                ForEach(results, id: \.id) { message in
+                    VStack(alignment: message.isMine ? .trailing : .leading, spacing: 4) {
+                        Text(heading(message))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        MessageView(message: message, store: store)
+                    }
+                    .frame(maxWidth: .infinity, alignment: message.isMine ? .trailing : .leading)
+                }
+            }
+            .padding(20)
+        }
+        .scrollEdgeEffectStyle(.soft, for: .all)
+        .task(id: words) {
+            // Waits for a pause in typing before asking the core.
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            do {
+                results = try await store.search(words)
+                error = nil
+            } catch {
+                self.error = userMessage(for: error)
+            }
+            searched = true
+        }
+    }
+
+    /// "Lab PC, Today 3:12 PM, to you only".
+    private func heading(_ message: Message) -> String {
+        [message.fromName, "\(Format.day(message.atMs)) \(Format.time(message.atMs))", Format.directMark(message)]
+            .compactMap(\.self)
+            .joined(separator: ", ")
+    }
+}

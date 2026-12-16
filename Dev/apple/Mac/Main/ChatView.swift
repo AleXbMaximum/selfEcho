@@ -1,10 +1,62 @@
+import AppKit
 import SelfEchoCore
 import SelfEchoKit
 import SwiftUI
 
-/// The conversation. It follows new messages while the user is at the bottom and stays put
-/// when they have scrolled up, offering a way back down instead.
+/// The open conversation in the open filter, with the message field below it.
 struct ChatView: View {
+    let store: SelfEchoStore
+    let navigation: MainNavigation
+    let actions: MacActions
+
+    var body: some View {
+        let timeline = store.timeline
+        TimelineScroll(store: store, navigation: navigation, actions: actions)
+            // A new conversation or filter starts at its bottom, with nothing unseen.
+            .id(TimelineKey(conversation: timeline.conversation, filter: timeline.filter))
+            .environment(\.messageChoosing, choosing)
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    if !navigation.selection.isEmpty {
+                        SelectionBar(store: store, navigation: navigation, actions: actions)
+                            .padding(.top, 8)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                    Composer(store: store, navigation: navigation, actions: actions)
+                }
+                .animation(.snappy(duration: 0.2), value: navigation.selection.isEmpty)
+            }
+            .onChange(of: timeline.messages.map(\.id)) { _, shown in
+                navigation.selection.keep(only: shown)
+            }
+    }
+
+    /// Command-click and Shift-click choose messages; a drag or Send to then takes all of them.
+    private var choosing: MessageChoosing {
+        let store = store
+        let navigation = navigation
+        return MessageChoosing(
+            isChosen: { navigation.selection.contains($0) },
+            click: { message in
+                let flags = NSEvent.modifierFlags
+                let click = MessageSelection.Click(command: flags.contains(.command), shift: flags.contains(.shift))
+                return navigation.selection.click(message.id, click, shown: store.timeline.messages.map(\.id))
+            },
+            carried: { message in
+                navigation.selection.carried(from: message.id, shown: store.timeline.messages.map(\.id))
+            }
+        )
+    }
+}
+
+private struct TimelineKey: Hashable {
+    let conversation: Conversation
+    let filter: Filter
+}
+
+/// The messages. It follows new ones while the user is at the bottom and stays put when they have
+/// scrolled up, offering a way back down instead.
+private struct TimelineScroll: View {
     let store: SelfEchoStore
     let navigation: MainNavigation
     let actions: MacActions
@@ -17,11 +69,12 @@ struct ChatView: View {
     private static let bottomID = "bottom"
 
     var body: some View {
-        let timeline = store.chat
+        let timeline = store.timeline
+        let alone = store.devices.count == 1 && timeline.conversation == .all
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if store.devices.count == 1 {
+                    if alone {
                         FirstRunBanner(actions: actions)
                     }
                     if timeline.hasOlder {
@@ -42,7 +95,7 @@ struct ChatView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.top, 6)
                         ForEach(section.groups) { group in
-                            MessageGroupView(group: group, store: store)
+                            MessageGroupView(group: group, store: store, marksDirect: timeline.conversation == .all)
                         }
                     }
                     Color.clear
@@ -55,6 +108,17 @@ struct ChatView: View {
             .scrollEdgeEffectStyle(.soft, for: .all)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .alignment)
+            // Previews decode after the first layout and grow their messages; at the bottom the
+            // view stays there, and scrolled up it stays where the user left it.
+            .defaultScrollAnchor(atBottom ? .bottom : nil, for: .sizeChanges)
+            .overlay {
+                if timeline.isLoaded, timeline.messages.isEmpty, timeline.loadError == nil, !alone {
+                    ContentUnavailableView(
+                        Format.emptyTimeline(timeline.filter, with: store.device(of: timeline.conversation)?.name),
+                        systemImage: FilterMenu.symbol(timeline.filter)
+                    )
+                }
+            }
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.visibleRect.maxY >= geometry.contentSize.height - 40
             } action: { _, isAtBottom in
@@ -91,19 +155,50 @@ struct ChatView: View {
                     .padding(.bottom, 12)
                 }
             }
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                Composer(store: store, navigation: navigation, actions: actions)
-            }
         }
     }
 
     /// Keeps the message that was first in view in the same place once older ones are above it.
     private func loadOlder(_ proxy: ScrollViewProxy) {
-        let anchor = store.chat.messages.first?.id
+        let anchor = store.timeline.messages.first?.id
         Task {
-            await store.loadOlder(store.chat)
+            await store.loadOlder()
             if let anchor { proxy.scrollTo(anchor, anchor: .top) }
         }
+    }
+}
+
+/// The chosen messages: how many, Send to, and a way to let go of them, which Escape also is.
+private struct SelectionBar: View {
+    let store: SelfEchoStore
+    let navigation: MainNavigation
+    let actions: MacActions
+
+    var body: some View {
+        let ids = store.timeline.messages.map(\.id).filter(navigation.selection.contains)
+        HStack(spacing: 8) {
+            Text("\(Format.messageCount(ids.count)) selected")
+                .font(.callout.weight(.medium))
+                .padding(.leading, 8)
+            Menu("Send to") {
+                ForEach(store.sendTargets, id: \.self) { target in
+                    Button(Format.sendTarget(store.device(of: target)?.name)) {
+                        actions.forward(ids, to: target)
+                        navigation.selection.clear()
+                    }
+                }
+            }
+            .fixedSize()
+            .disabled(store.sendTargets.isEmpty)
+            Button("Clear") { navigation.selection.clear() }
+                .keyboardShortcut(.cancelAction)
+                .help("Let go of the selected messages (Escape)")
+        }
+        .buttonBorderShape(.capsule)
+        .padding(6)
+        .glassEffect(.regular, in: .capsule)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Selected messages")
     }
 }
 

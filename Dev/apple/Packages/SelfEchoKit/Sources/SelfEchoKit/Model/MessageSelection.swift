@@ -7,6 +7,11 @@ public struct MessageSelection: Equatable, Sendable {
         case toggle
         /// Shift-click: everything from the last message toggled to this one.
         case extend
+
+        /// Shift wins over Command, as in Finder's lists.
+        public init(command: Bool, shift: Bool) {
+            self = shift ? .extend : command ? .toggle : .plain
+        }
     }
 
     public private(set) var ids: Set<String> = []
@@ -23,11 +28,15 @@ public struct MessageSelection: Equatable, Sendable {
         ids.contains(id)
     }
 
-    /// `shown` is the timeline's messages, oldest first.
-    public mutating func click(_ id: String, _ click: Click, shown: [String]) {
+    /// `shown` is the timeline's messages, oldest first. Returns whether the click chose or let go
+    /// of messages; only a plain click with nothing chosen is left to the message itself.
+    @discardableResult
+    public mutating func click(_ id: String, _ click: Click, shown: [String]) -> Bool {
         switch click {
         case .plain:
+            let hadChoice = !ids.isEmpty
             clear()
+            return hadChoice
         case .toggle:
             if ids.remove(id) == nil { ids.insert(id) }
             anchor = id
@@ -35,10 +44,11 @@ public struct MessageSelection: Equatable, Sendable {
             guard let anchor, let from = shown.firstIndex(of: anchor), let to = shown.firstIndex(of: id) else {
                 ids.insert(id)
                 anchor = id
-                return
+                return true
             }
             ids.formUnion(shown[min(from, to)...max(from, to)])
         }
+        return true
     }
 
     public mutating func clear() {

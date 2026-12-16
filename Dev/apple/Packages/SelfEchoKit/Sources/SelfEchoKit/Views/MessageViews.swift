@@ -72,9 +72,10 @@ public struct MessageView: View {
         choosing?.carried(message) ?? [message.id]
     }
 
+    /// An image opens large and a video plays, also one sent without a poster.
     private var opens: Bool {
         guard case .file(let file) = message.content else { return false }
-        return file.image != nil || file.video != nil
+        return file.image != nil || file.kind == .video
     }
 
     private func click() {
@@ -111,8 +112,8 @@ public struct MessageView: View {
         case .text(let text):
             Button("Copy") { handlers.copy(text) }
         case .file(let file):
-            if file.video != nil || file.image != nil {
-                Button(file.video != nil ? "Play" : "Open") { handlers.open(message) }
+            if opens {
+                Button(file.kind == .video ? "Play" : "Open") { handlers.open(message) }
             }
             let action = FileAction(file.here)
             Button(action.title) {

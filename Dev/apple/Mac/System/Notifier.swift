@@ -61,6 +61,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             if let image = file.image {
                 let lines = image.text?.split(whereSeparator: \.isNewline).count ?? 0
                 content.body = lines == 0 ? "1 image" : "1 image with \(lines) \(lines == 1 ? "line" : "lines") of text"
+            } else if let video = file.video {
+                content.body = "1 video, \(Format.clock(ms: video.durationMs))"
             } else {
                 content.body = "\(file.name), \(Format.size(file.size))"
             }

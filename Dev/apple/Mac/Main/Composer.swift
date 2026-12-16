@@ -36,12 +36,12 @@ struct Composer: View {
 
                     HStack(alignment: .bottom, spacing: 8) {
                         ComposerField(
-                            text: $text, height: $height, focusToken: navigation.composerFocus,
+                            text: $text, height: $height, placeholder: prompt, focusToken: navigation.composerFocus,
                             onSend: send, onPaste: paste
                         )
                         .frame(height: height)
                         .padding(.vertical, 3)
-                        .accessibilityLabel("Message")
+                        .accessibilityLabel(prompt)
 
                         Button(action: send) {
                             Image(systemName: "arrow.up")
@@ -73,11 +73,16 @@ struct Composer: View {
         }
     }
 
+    /// "Message everyone", "Message Lab PC".
+    private var prompt: String {
+        Format.messagePrompt(to: store.device(of: store.timeline.conversation)?.name)
+    }
+
     private func send() {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return }
         do {
-            try store.sendText(message)
+            try store.sendText(message, to: store.timeline.conversation)
             text = ""
             error = nil
         } catch {
@@ -86,9 +91,10 @@ struct Composer: View {
     }
 
     private func paste(_ contents: PasteboardContents) {
+        let conversation = store.timeline.conversation
         Task {
             do {
-                try await Pasteboard.send(contents, with: store)
+                try await Pasteboard.send(contents, with: store, to: conversation)
                 error = nil
             } catch {
                 self.error = userMessage(for: error)
@@ -105,6 +111,7 @@ struct ComposerField: NSViewRepresentable {
 
     @Binding var text: String
     @Binding var height: CGFloat
+    let placeholder: String
     let focusToken: Int
     let onSend: () -> Void
     let onPaste: (PasteboardContents) -> Void
@@ -128,7 +135,7 @@ struct ComposerField: NSViewRepresentable {
         textView.textContainer?.widthTracksTextView = true
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
-        textView.setAccessibilityPlaceholderValue(ComposerTextView.placeholder)
+        textView.placeholder = placeholder
 
         let scroll = NSScrollView()
         scroll.drawsBackground = false
@@ -143,6 +150,7 @@ struct ComposerField: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scroll.documentView as? ComposerTextView else { return }
+        textView.placeholder = placeholder
         if textView.string != text, !textView.hasMarkedText() {
             textView.string = text
             context.coordinator.measure(textView)
@@ -198,8 +206,14 @@ struct ComposerField: NSViewRepresentable {
 }
 
 final class ComposerTextView: NSTextView {
-    static let placeholder = "Message, or drop files here"
     var onPaste: ((PasteboardContents) -> Void)?
+    var placeholder = "" {
+        didSet {
+            guard placeholder != oldValue else { return }
+            setAccessibilityPlaceholderValue(placeholder)
+            needsDisplay = true
+        }
+    }
 
     override func paste(_ sender: Any?) {
         switch Pasteboard.read(.general) {
@@ -219,7 +233,7 @@ final class ComposerTextView: NSTextView {
         guard string.isEmpty, !hasMarkedText() else { return }
         let padding = textContainer?.lineFragmentPadding ?? 0
         let origin = NSPoint(x: textContainerOrigin.x + padding, y: textContainerOrigin.y)
-        NSAttributedString(string: Self.placeholder, attributes: [
+        NSAttributedString(string: placeholder, attributes: [
             .font: font ?? .systemFont(ofSize: NSFont.systemFontSize),
             .foregroundColor: NSColor.placeholderTextColor,
         ]).draw(at: origin)
