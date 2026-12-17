@@ -55,6 +55,25 @@
   width: 240px;
   max-width: 100%;
 }
+.shortcut-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.shortcut-pill {
+  min-width: 112px;
+  font-family: var(--font-mono);
+  justify-content: center;
+}
+.quality-slider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.quality-slider input[type="range"] {
+  width: 140px;
+  accent-color: var(--accent);
+}
 
 .row-group {
   display: flex;

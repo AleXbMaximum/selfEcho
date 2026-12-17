@@ -43,6 +43,7 @@ log = { version = "0.4", features = ["std"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_UI_Controls",
@@ -62,6 +63,12 @@ windows-sys = { version = "0.61", features = [
 # The COM interfaces windows-sys does not have: the firewall's and the network list's, and the
 # shell's thumbnails and properties of a video. 0.62 is the release that goes with windows-sys 0.61.
 windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_WindowsFirewall",

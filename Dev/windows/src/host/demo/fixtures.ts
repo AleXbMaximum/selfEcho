@@ -93,7 +93,7 @@ export function messages(now: number): Fixture {
     const id = `img-${index}`;
     const name = `${title.replaceAll(" ", "_")}.png`;
     previews.set(id, plot(title, index));
-    const image: ImageInfo = { width: 1200, height: 800, text: null };
+    const image: ImageInfo = { width: 1200, height: 800, text: null, markdown: null };
     add(id, index % 2 === 0 ? phone : mac, now - day + index * 30 * minute, file(card(`h-${id}`, name, 2_400_000 + index * 310_000, saved(name), [mac, phone], { image })));
   });
 
@@ -129,7 +129,7 @@ export function messages(now: number): Fixture {
   add("sweep", mac, now - 7 * minute, file(card("h-sweep", "sweep_7p5MHz.mat", 312_000_000, { kind: "arriving", done: 218_000_000 }, [mac])));
 
   previews.set("board", whiteboard());
-  add("board", phone, now - 4 * minute, file(card("h-board", "IMG_0412.jpg", 2_900_000, saved("IMG_0412.jpg"), [mac, phone], { image: { width: 1650, height: 1100, text: whiteboardText } })));
+  add("board", phone, now - 4 * minute, file(card("h-board", "IMG_0412.jpg", 2_900_000, saved("IMG_0412.jpg"), [mac, phone], { image: { width: 1650, height: 1100, text: whiteboardText, markdown: whiteboardText } })));
   add("mm", mac, now - 3 * minute, { kind: "text", text: "图 2 坐标轴改成 mm，探头参数按白板上的来" });
   add("reply", pc, now - 1 * minute, { kind: "text", text: "收到，重测脚本在这里：D:\\sim\\retest_20mm.m" }, { waitingFor: [phone] });
   return { messages: list, previews, playable: "beam" };

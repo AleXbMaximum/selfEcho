@@ -44,7 +44,7 @@ export function fileMessage(id: string, at: number, file: FileCard): Message {
 }
 
 export function imageMessage(id: string, at: number): Message {
-  return fileMessage(id, at, card({ kind: "waiting" }, { hash: `h-${id}`, name: `${id}.jpg`, kind: "image", image: { width: 10, height: 10, text: null } }));
+  return fileMessage(id, at, card({ kind: "waiting" }, { hash: `h-${id}`, name: `${id}.jpg`, kind: "image", image: { width: 10, height: 10, text: null, markdown: null } }));
 }
 
 export function videoMessage(id: string, at: number): Message {

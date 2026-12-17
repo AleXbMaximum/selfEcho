@@ -25,10 +25,15 @@ const TRAY: &str = "main";
 const QUIT_WAIT: Duration = Duration::from_secs(1);
 
 const OPEN: &str = "open";
+const CAPTURE: &str = "capture";
 const SEND_CLIPBOARD: &str = "send-clipboard";
 const OPEN_FOLDER: &str = "open-folder";
-pub(crate) const SHORTCUTS: [(&str, &str); 3] =
-    [(OPEN, "Open selfEcho"), (SEND_CLIPBOARD, "Send clipboard"), (OPEN_FOLDER, "Open folder")];
+pub(crate) const SHORTCUTS: [(&str, &str); 4] = [
+    (OPEN, "Open selfEcho"),
+    (CAPTURE, "Capture screenshot"),
+    (SEND_CLIPBOARD, "Send clipboard"),
+    (OPEN_FOLDER, "Open folder"),
+];
 
 pub struct Resident {
     window_focused: AtomicBool,
@@ -148,6 +153,18 @@ pub fn open_window(app: &AppHandle) {
             problem(&app, format!("Could not open the selfEcho window. {error}"));
         }
     });
+}
+
+/// Brings selfEcho to the front, or hides/minimizes it if it is already focused.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn toggle_window(app: &AppHandle) {
+    if window_in_front(app) {
+        if let Some(window) = app.get_webview_window(MAIN) {
+            let _ = window.minimize();
+            return;
+        }
+    }
+    open_window(app);
 }
 
 pub fn show_main(app: &AppHandle) -> tauri::Result<()> {
@@ -355,6 +372,7 @@ pub(crate) fn send_dropped(app: &AppHandle, paths: Vec<String>) {
 pub(crate) fn shortcut(app: &AppHandle, id: &str) {
     match id {
         OPEN => open_window(app),
+        CAPTURE => crate::screenshot::start_capture(app),
         SEND_CLIPBOARD => run(app, |app| async move {
             let shared = app.state::<Shared>().inner().clone();
             let core = device::core(&shared)?;

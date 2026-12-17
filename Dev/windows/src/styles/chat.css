@@ -332,6 +332,24 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.image-ocr {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--stroke-divider);
+}
+.image-ocr-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+.image-ocr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
 
 .newest {
   position: absolute;

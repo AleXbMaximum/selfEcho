@@ -115,8 +115,13 @@ function messageMenu(store: Store, message: Message, tries: Attempts): MenuSecti
       icon: icons[action.kind],
       run: () => tries.attempt(() => perform(store, action, file.hash)),
     });
+    const markdown = file.image?.markdown;
+    if (markdown) first.push({ label: "Copy Markdown", icon: "copy", run: () => tries.attempt(() => store.copy(markdown)) });
     const text = file.image?.text;
     if (text) first.push({ label: "Copy text", icon: "copy", run: () => tries.attempt(() => store.copy(text)) });
+    if (file.image && file.here.kind === "yes") {
+      first.push({ label: "Recognize text", icon: "text", run: () => tries.attempt(() => store.recognizeImage(message.id)) });
+    }
   }
   first.push({
     label: message.kept ? "Don't keep" : "Keep",
@@ -205,7 +210,9 @@ export function ImageCard({ message, file, tries }: { message: Message; file: Fi
   const info = file.image;
   if (!info) throw new Error("ImageCard needs an image.");
   const { width, height } = cardSize(info.width, info.height);
-  const text = info.text;
+  const text = info.text?.trim() ?? "";
+  const markdown = info.markdown?.trim() ?? "";
+  const summary = text !== "" ? text : markdown;
   return (
     <div className="card media-card" style={{ width }}>
       <button
@@ -218,11 +225,19 @@ export function ImageCard({ message, file, tries }: { message: Message; file: Fi
       >
         <Preview message={message} name={file.name} fit="contain" />
       </button>
-      {text !== null && text !== "" && (
-        <div className="media-row">
-          <Icon name="text" className="media-row-icon" />
-          <p className="image-text selectable">{text.replaceAll("\n", " / ")}</p>
-          <CopyButton label="Copy text" copy={() => store.copy(text)} onError={tries.fail} />
+      {summary !== "" && (
+        <div className="image-ocr">
+          <div className="image-ocr-line">
+            <Icon name="text" className="media-row-icon" />
+            <p className="image-text selectable">{summary.replaceAll("\n", " / ")}</p>
+          </div>
+          <div className="image-ocr-actions">
+            {markdown !== "" && <CopyButton accent label="Copy MD" copy={() => store.copy(markdown)} onError={tries.fail} />}
+            {text !== "" && <CopyButton label="Copy text" copy={() => store.copy(text)} onError={tries.fail} />}
+            <button type="button" className="button small" onClick={() => store.view(message)}>
+              Inspect
+            </button>
+          </div>
         </div>
       )}
       <MediaStatus file={file} tries={tries} />

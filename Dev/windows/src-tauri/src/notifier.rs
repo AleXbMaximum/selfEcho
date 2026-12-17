@@ -120,6 +120,7 @@ mod tests {
                     height: 3,
                     preview: Vec::new(),
                     text: text.map(Into::into),
+                    markdown: None,
                 }),
                 here: Here::Waiting,
                 holders: Vec::new(),

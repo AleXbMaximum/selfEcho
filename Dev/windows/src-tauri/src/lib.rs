@@ -5,15 +5,18 @@ mod clock;
 mod device;
 mod files;
 mod firewall;
+mod hotkeys;
 mod ipc;
 mod launch;
 mod launchers;
 mod logfile;
 mod media;
 mod notifier;
+mod ocr;
 mod pairing;
 mod preview;
 mod resident;
+mod screenshot;
 mod sending;
 mod system;
 mod video;
@@ -51,9 +54,12 @@ pub fn run() {
         .setup(move |app| {
             commands.mount_events(app);
             let handle = app.handle().clone();
+            let data_dir = launch.data_dir(&handle)?;
             resident::start(&handle)?;
+            screenshot::init(data_dir.clone())?;
+            hotkeys::start(&handle, data_dir.clone())?;
             #[cfg(windows)]
-            launchers::start(&handle, launch.data_dir(&handle)?, launch.at_login)?;
+            launchers::start(&handle, data_dir, launch.at_login)?;
             // Before the device opens: one that fails opens the window unless it exists.
             if !launch.at_login {
                 resident::show_main(&handle)?;

@@ -11,6 +11,9 @@ import { type Attempts, useAttempt, useStore } from "../useStore";
 export function Viewer() {
   const store = useStore();
   const tries = useAttempt();
+  const [ocrMode, setOcrMode] = useState<"markdown" | "plain">("markdown");
+  const [recognizing, setRecognizing] = useState(false);
+  const [fullFailed, setFullFailed] = useState<string | null>(null);
   const viewing = store.viewing;
   if (!viewing) return null;
   const message = store.current(viewing);
@@ -18,9 +21,25 @@ export function Viewer() {
   const file = message.content.file;
   const action = fileAction(file.here);
   const platform = store.host.info.platform;
-  const text = file.image?.text ?? null;
-  const lines = text === null ? [] : text.split("\n").filter((line) => line.trim() !== "");
+  const text = file.image?.text?.trim() ?? "";
+  const markdown = file.image?.markdown?.trim() ?? "";
+  const activeMode = ocrMode === "markdown" && markdown !== "" ? "markdown" : text !== "" ? "plain" : "markdown";
+  const shownOcr = activeMode === "markdown" ? markdown : text;
+  const hasOcr = text !== "" || markdown !== "";
   const close = () => store.view(null);
+  const showFullImage = file.kind !== "video" && file.here.kind === "yes" && fullFailed !== message.id;
+
+  const recognize = () => {
+    setRecognizing(true);
+    tries.attempt(async () => {
+      try {
+        await store.recognizeImage(message.id);
+      } finally {
+        setRecognizing(false);
+      }
+    });
+  };
+
   return (
     <Dialog label={`${file.name} from ${message.fromName}`} className="viewer" onClose={close}>
       <header className="viewer-header">
@@ -29,6 +48,7 @@ export function Viewer() {
           <span>
             {message.fromName}, {day(message.atMs)} {time(message.atMs)}
             {file.video && `, ${videoLength(file.video.durationMs)}`}
+            {file.image && `, ${file.image.width}×${file.image.height}`}
           </span>
         </div>
         {action.kind === "show" && (
@@ -58,20 +78,69 @@ export function Viewer() {
         <div className="viewer-stage">
           {file.kind === "video" ? (
             <VideoStage key={message.id} message={message} file={file} tries={tries} />
+          ) : showFullImage ? (
+            <img
+              className="viewer-image"
+              src={store.fileUrl(message)}
+              alt={file.name}
+              onError={() => setFullFailed(message.id)}
+            />
           ) : (
             <Preview message={message} name={file.name} fit="contain" />
           )}
         </div>
         <aside className="viewer-aside">
-          {text !== null && lines.length > 0 && (
+          {file.image && (
             <section className="viewer-section">
-              <h3>Text in the image</h3>
-              <ul className="viewer-lines selectable">
-                {lines.map((line, index) => (
-                  <li key={index}>{line}</li>
-                ))}
-              </ul>
-              <CopyButton accent label="Copy text" copy={() => store.copy(text)} onError={tries.fail} />
+              <div className="viewer-ocr-header">
+                <h3>Text in the image</h3>
+                {markdown !== "" && text !== "" && (
+                  <div className="viewer-tabs" role="tablist">
+                    <button
+                      type="button"
+                      className={activeMode === "markdown" ? "viewer-tab is-active" : "viewer-tab"}
+                      onClick={() => setOcrMode("markdown")}
+                    >
+                      Markdown
+                    </button>
+                    <button
+                      type="button"
+                      className={activeMode === "plain" ? "viewer-tab is-active" : "viewer-tab"}
+                      onClick={() => setOcrMode("plain")}
+                    >
+                      Plain
+                    </button>
+                  </div>
+                )}
+              </div>
+              {hasOcr ? (
+                <>
+                  <pre className="viewer-ocr-box selectable">{shownOcr}</pre>
+                  <div className="viewer-ocr-actions">
+                    {markdown !== "" && <CopyButton accent label="Copy Markdown" copy={() => store.copy(markdown)} onError={tries.fail} />}
+                    {text !== "" && <CopyButton label="Copy text" copy={() => store.copy(text)} onError={tries.fail} />}
+                    <button
+                      type="button"
+                      className="button small"
+                      onClick={() =>
+                        tries.attempt(async () => {
+                          await store.sendText(shownOcr, store.conversation);
+                          close();
+                        })
+                      }
+                    >
+                      Send as text
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p className="viewer-status">No text recognized yet.</p>
+              )}
+              {file.here.kind === "yes" && (
+                <button type="button" className="button small" disabled={recognizing} onClick={recognize}>
+                  {recognizing ? "Recognizing…" : hasOcr ? "Recognize again" : "Recognize text"}
+                </button>
+              )}
             </section>
           )}
           <section className="viewer-section">

@@ -4,7 +4,7 @@
 // `firewall` is blocked until Allow, which Windows grants after a moment, and `public` is a network
 // only the user can make private.
 
-import type { Activity, AsOf, Content, Conversation, DeviceSettings, Event, FileCard, Filter, Firewall, Flow, HostEvent, Message, Phase } from "../../bindings";
+import type { Activity, AsOf, Content, Conversation, DeviceSettings, Event, FileCard, Filter, Firewall, Flow, HostEvent, Message, Phase, ScreenshotSettings, ShortcutPreferences, ShortcutState } from "../../bindings";
 import type { Commands, Drag, Host } from "../host";
 import * as fixtures from "./fixtures";
 import { fakeQr, playableVideo, plot } from "./pictures";
@@ -82,6 +82,18 @@ export async function demoHost(query: URLSearchParams): Promise<Host> {
   let paused = mode === "paused";
   let atLogin = true;
   let locations = { taskbar: true, edge: false };
+  let shortcutPrefs: ShortcutPreferences = {
+    toggleWindow: { vk: 0x4c, ctrl: true, alt: true, shift: false, win: false },
+    captureScreenshot: { vk: 0x41, ctrl: true, alt: true, shift: false, win: false },
+  };
+  let shotSettings: ScreenshotSettings = {
+    scale: "native",
+    preset: "lossless",
+    jpegQuality: 92,
+    autoOcrScreenshots: true,
+    autoOcrPastedImages: true,
+    ocrLanguage: null,
+  };
   let firewall: Firewall = (mode !== null && firewalls[mode]) || { kind: "open" };
   let phase: Phase =
     mode === "opening"
@@ -151,7 +163,7 @@ export async function demoHost(query: URLSearchParams): Promise<Host> {
     const id = `new-${nextId + 1}`;
     if (kind === "image") previews.set(id, plot(name, nextId));
     const card: FileCard = {
-      ...fixtures.card(`h-${id}`, name, size, { kind: "yes", path }, [], kind === "image" ? { image: { width: 1200, height: 800, text: null } } : {}),
+      ...fixtures.card(`h-${id}`, name, size, { kind: "yes", path }, [], kind === "image" ? { image: { width: 1200, height: 800, text: null, markdown: null } } : {}),
       canGet: false,
     };
     const sent = append({ kind: "file", file: card }, to);
@@ -375,6 +387,48 @@ export async function demoHost(query: URLSearchParams): Promise<Host> {
         if (!next.taskbar && !next.edge) throw new Error("Choose at least one place to show selfEcho.");
         locations = next;
         return locations;
+      }),
+    shortcuts: (): Promise<ShortcutState> => later(() => ({ preferences: shortcutPrefs, toggleError: null, captureError: null })),
+    setShortcuts: (next): Promise<ShortcutState> =>
+      later(() => {
+        shortcutPrefs = next;
+        return { preferences: shortcutPrefs, toggleError: null, captureError: null };
+      }),
+    setRecordingShortcut: () => later(() => null),
+    screenshotSettings: () => later(() => shotSettings),
+    setScreenshotSettings: (next) =>
+      later(() => {
+        shotSettings = next;
+        return shotSettings;
+      }),
+    ocrLanguages: () =>
+      later(() => [
+        { tag: "en-US", name: "English (United States)" },
+        { tag: "zh-Hans-CN", name: "Chinese (Simplified, China)" },
+      ]),
+    captureScreenshot: () => later(() => null),
+    recognizeImage: (messageId) =>
+      later(() => {
+        const target = messages.find((m) => m.id === messageId);
+        if (target && target.content.kind === "file" && target.content.file.image) {
+          const updated: Message = {
+            ...target,
+            content: {
+              kind: "file",
+              file: {
+                ...target.content.file,
+                image: {
+                  ...target.content.file.image,
+                  text: "Recognized demo text",
+                  markdown: "# Recognized demo text\n\n- Captured offline",
+                },
+              },
+            },
+          };
+          messages = messages.map((m) => (m.id === messageId ? updated : m));
+          emit({ kind: "changed", messages: [updated] });
+        }
+        return null;
       }),
     startAtLogin: () => later(() => atLogin),
     setStartAtLogin: (on) =>

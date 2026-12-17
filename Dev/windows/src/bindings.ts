@@ -61,6 +61,18 @@ export const commands = {
 	setStartAtLogin: (on: boolean) => __TAURI_INVOKE<null>("set_start_at_login", { on }),
 	launchers: () => __TAURI_INVOKE<Launchers>("launchers"),
 	setLaunchers: (locations: Launchers) => __TAURI_INVOKE<Launchers>("set_launchers", { locations }),
+	shortcuts: () => __TAURI_INVOKE<ShortcutState>("shortcuts"),
+	setShortcuts: (preferences: ShortcutPreferences) => __TAURI_INVOKE<ShortcutState>("set_shortcuts", { preferences }),
+	setRecordingShortcut: (recording: boolean) => __TAURI_INVOKE<null>("set_recording_shortcut", { recording }),
+	screenshotSettings: () => __TAURI_INVOKE<ScreenshotSettings>("screenshot_settings"),
+	setScreenshotSettings: (settings: ScreenshotSettings) => __TAURI_INVOKE<ScreenshotSettings>("set_screenshot_settings", { settings }),
+	ocrLanguages: () => __TAURI_INVOKE<OcrLanguage[]>("ocr_languages"),
+	captureScreenshot: () => __TAURI_INVOKE<null>("capture_screenshot"),
+	/**
+	 *  Runs local offline OCR on an image message whose file is on this device and syncs its text and
+	 *  Markdown to the group.
+	 */
+	recognizeImage: (message: string) => __TAURI_INVOKE<null>("recognize_image", { message }),
 	openFolder: () => __TAURI_INVOKE<null>("open_folder"),
 	/**
 	 *  Opens a file in the app Windows uses for it. One that is no longer there fails with a sentence
@@ -259,6 +271,8 @@ export type ImageInfo = {
 	height: number,
 	/**  Text read from the image, once a device has read it. */
 	text: string | null,
+	/**  Structured Markdown read from the image, once a device has read it. */
+	markdown: string | null,
 };
 
 /**  A code another device can join with. */
@@ -316,6 +330,11 @@ export type Nearby = {
 	isInviting: boolean,
 };
 
+export type OcrLanguage = {
+	tag: string,
+	name: string,
+};
+
 /**  Oldest first. */
 export type Page = {
 	messages: Message[],
@@ -342,6 +361,44 @@ export type RemovedFile = {
 	name: string,
 	size: number,
 	deletesAtMs: number,
+};
+
+export type ScreenshotPreset = "lossless" | "high" | "balanced" | "compact" | "custom";
+
+export type ScreenshotScale = 
+/**  Keep every physical pixel (125% / 150% / 200% HiDPI). */
+"native" | 
+/**  Downscale cleanly to 1x logical dimensions to shrink file size. */
+"logical1x";
+
+export type ScreenshotSettings = {
+	scale: ScreenshotScale,
+	preset: ScreenshotPreset,
+	jpegQuality: number,
+	autoOcrScreenshots: boolean,
+	autoOcrPastedImages: boolean,
+	/**  Windows OCR BCP-47 language tag, or `None` for the user's Windows profile languages. */
+	ocrLanguage: string | null,
+};
+
+export type ShortcutKey = {
+	/**  Windows virtual-key code (e.g. `0x4C` for `L`, `0x41` for `A`). */
+	vk: number,
+	ctrl: boolean,
+	alt: boolean,
+	shift: boolean,
+	win: boolean,
+};
+
+export type ShortcutPreferences = {
+	toggleWindow: ShortcutKey | null,
+	captureScreenshot: ShortcutKey | null,
+};
+
+export type ShortcutState = {
+	preferences: ShortcutPreferences,
+	toggleError: string | null,
+	captureError: string | null,
 };
 
 export type Totals = {

@@ -76,8 +76,8 @@ fn answer(
         Route::Preview(id) => preview(&core, id),
         Route::File(id) => match range {
             Some(Err(())) => text(StatusCode::BAD_REQUEST, "The range asked for is not text."),
-            Some(Ok(range)) => video(&core, &id, Some(&range)),
-            None => video(&core, &id, None),
+            Some(Ok(range)) => local_file(&core, &id, Some(&range)),
+            None => local_file(&core, &id, None),
         },
     }
 }
@@ -97,8 +97,8 @@ fn preview(core: &SelfEcho, id: String) -> Response<Vec<u8>> {
     }
 }
 
-fn video(core: &SelfEcho, id: &str, range: Option<&str>) -> Response<Vec<u8>> {
-    let path = match video_path(core, id) {
+fn local_file(core: &SelfEcho, id: &str, range: Option<&str>) -> Response<Vec<u8>> {
+    let path = match local_file_path(core, id) {
         Ok(path) => path,
         Err(response) => return response,
     };
@@ -124,7 +124,7 @@ fn video(core: &SelfEcho, id: &str, range: Option<&str>) -> Response<Vec<u8>> {
         return text(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not read {name}: {e}"));
     }
     let mut response = Response::builder()
-        .header(header::CONTENT_TYPE, video_type(&path))
+        .header(header::CONTENT_TYPE, media_type(&path))
         .header(header::ACCEPT_RANGES, "bytes")
         // Cleanup can move the file away at any time.
         .header(header::CACHE_CONTROL, "no-store");
@@ -137,28 +137,32 @@ fn video(core: &SelfEcho, id: &str, range: Option<&str>) -> Response<Vec<u8>> {
     response.body(bytes).expect("a response with valid headers")
 }
 
-/// The file of a video message that is here. The core has no lookup of one message, so this
-/// pages through its videos, newest first: a page leaves out what the core shows of no video, and
-/// the one being played is usually recent.
-fn video_path(core: &SelfEcho, id: &str) -> Result<PathBuf, Response<Vec<u8>>> {
-    let mut before = None;
-    loop {
-        let page =
-            core.messages(Conversation::All, Filter::Videos, before, PAGE).map_err(failure)?;
-        if let Some(message) = page.messages.iter().find(|message| message.id == id) {
-            return match &message.content {
-                Content::File { file } => match &file.here {
-                    Here::Yes { path } => Ok(PathBuf::from(path)),
-                    _ => Err(text(StatusCode::NOT_FOUND, "That video is not on this device.")),
-                },
-                Content::Text { .. } => Err(text(StatusCode::NOT_FOUND, "That message is text.")),
-            };
+/// The local file of an image or video message so the viewer can render full resolution images and
+/// play videos.
+fn local_file_path(core: &SelfEcho, id: &str) -> Result<PathBuf, Response<Vec<u8>>> {
+    for filter in [Filter::Images, Filter::Videos] {
+        let mut before = None;
+        loop {
+            let page =
+                core.messages(Conversation::All, filter, before, PAGE).map_err(failure)?;
+            if let Some(message) = page.messages.iter().find(|message| message.id == id) {
+                return match &message.content {
+                    Content::File { file } => match &file.here {
+                        Here::Yes { path } => Ok(PathBuf::from(path)),
+                        _ => Err(text(StatusCode::NOT_FOUND, "That file is not on this device.")),
+                    },
+                    Content::Text { .. } => {
+                        Err(text(StatusCode::NOT_FOUND, "That message is text."))
+                    }
+                };
+            }
+            if !page.has_older {
+                break;
+            }
+            before = page.messages.first().map(|message| message.id.clone());
         }
-        if !page.has_older {
-            return Err(text(StatusCode::NOT_FOUND, "That video is no longer here."));
-        }
-        before = page.messages.first().map(|message| message.id.clone());
     }
+    Err(text(StatusCode::NOT_FOUND, "That file is no longer here."))
 }
 
 /// Bytes `start..start + len` of the file, and whether that answers a range.
@@ -203,10 +207,17 @@ fn span(range: Option<&str>, size: u64) -> Option<Span> {
     Some(Span { start, end: end.min(start + CHUNK), partial: true })
 }
 
-/// WebView2 plays what it can decode whatever the type says; a wrong type only costs a guess.
-fn video_type(path: &Path) -> &'static str {
+/// WebView2 displays images and plays videos it can decode whatever the type says; a wrong type
+/// only costs a guess.
+fn media_type(path: &Path) -> &'static str {
     let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     match extension.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg" | "jpe" | "jfif") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("bmp" | "dib") => "image/bmp",
+        Some("tif" | "tiff") => "image/tiff",
         Some("mp4" | "m4v") => "video/mp4",
         Some("mov") => "video/quicktime",
         Some("webm") => "video/webm",
@@ -311,6 +322,8 @@ mod tests {
     #[test]
     fn video_types() {
         let cases = [
+            ("shot.png", "image/png"),
+            ("photo.JPG", "image/jpeg"),
             ("clip.mp4", "video/mp4"),
             ("IMG_0412.MOV", "video/quicktime"),
             ("talk.webm", "video/webm"),
@@ -318,7 +331,7 @@ mod tests {
             ("noext", "application/octet-stream"),
         ];
         for (name, expected) in cases {
-            assert_eq!(video_type(Path::new(name)), expected, "{name}");
+            assert_eq!(media_type(Path::new(name)), expected, "{name}");
         }
     }
 }

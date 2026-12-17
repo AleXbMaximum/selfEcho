@@ -76,6 +76,7 @@ pub fn send_clipboard(
     let height = u32::try_from(pasted.height).map_err(|_| too_large())?;
     let rgba = RgbaImage::from_raw(width, height, pasted.bytes.into_owned())
         .ok_or("The image on the clipboard is damaged.")?;
+    let rgba_for_ocr = rgba.clone();
     let image = DynamicImage::ImageRgba8(rgba);
     let preview = crate::preview::of_image(&image, "the pasted image")?;
     let png = png_file(image)?;
@@ -84,6 +85,17 @@ pub fn send_clipboard(
     let preview = Some(FilePreview::Image(preview));
     let message =
         core.send_data(name, png, preview, to.map(str::to_owned)).map_err(|e| e.to_string())?;
+    let settings = crate::screenshot::current_settings();
+    if settings.auto_ocr_pasted_images {
+        if let Ok(Some(ocr)) = crate::ocr::recognize_rgba(
+            rgba_for_ocr.width(),
+            rgba_for_ocr.height(),
+            rgba_for_ocr.as_raw(),
+            settings.ocr_language.as_deref(),
+        ) {
+            let _ = core.set_image_ocr(message.id.clone(), Some(ocr.text), Some(ocr.markdown));
+        }
+    }
     Ok(vec![AsOf { value: message, as_of }])
 }
 

@@ -50,6 +50,14 @@ pub fn commands() -> tauri_specta::Builder<tauri::Wry> {
             set_start_at_login,
             launchers,
             set_launchers,
+            shortcuts,
+            set_shortcuts,
+            set_recording_shortcut,
+            screenshot_settings,
+            set_screenshot_settings,
+            ocr_languages,
+            capture_screenshot,
+            recognize_image,
             open_folder,
             open_file,
             reveal,
@@ -379,6 +387,92 @@ pub async fn set_launchers(
     locations: crate::launchers::Launchers,
 ) -> Answer<crate::launchers::Launchers> {
     crate::launchers::locations(&app, Some(locations)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn shortcuts(app: AppHandle) -> Answer<crate::hotkeys::ShortcutState> {
+    crate::hotkeys::current(&app).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_shortcuts(
+    app: AppHandle,
+    preferences: crate::hotkeys::ShortcutPreferences,
+) -> Answer<crate::hotkeys::ShortcutState> {
+    crate::hotkeys::update(&app, preferences).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_recording_shortcut(app: AppHandle, recording: bool) -> Answer<()> {
+    crate::hotkeys::set_recording(&app, recording).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn screenshot_settings() -> Answer<crate::screenshot::ScreenshotSettings> {
+    Ok(crate::screenshot::current_settings())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_screenshot_settings(
+    settings: crate::screenshot::ScreenshotSettings,
+) -> Answer<crate::screenshot::ScreenshotSettings> {
+    crate::screenshot::update_settings(settings)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn ocr_languages() -> Answer<Vec<crate::ocr::OcrLanguage>> {
+    crate::background(crate::ocr::available_languages).await?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn capture_screenshot(app: AppHandle) -> Answer<()> {
+    crate::screenshot::start_capture(&app);
+    Ok(())
+}
+
+/// Runs local offline OCR on an image message whose file is on this device and syncs its text and
+/// Markdown to the group.
+#[tauri::command]
+#[specta::specta]
+pub async fn recognize_image(shared: State<'_, Shared>, message: String) -> Answer<()> {
+    blocking(&shared, move |core| {
+        let mut before = None;
+        let path = loop {
+            let page = core
+                .messages(Conversation::All, Filter::Images, before, 60)
+                .map_err(user_text)?;
+            if let Some(found) = page.messages.iter().find(|m| m.id == message) {
+                match &found.content {
+                    selfecho_core::api::Content::File { file } => match &file.here {
+                        selfecho_core::api::Here::Yes { path } => {
+                            break std::path::PathBuf::from(path);
+                        }
+                        _ => return Err("Get the image on this device before recognizing text.".into()),
+                    },
+                    selfecho_core::api::Content::Text { .. } => {
+                        return Err("Only images can be recognized.".into());
+                    }
+                }
+            }
+            if !page.has_older {
+                return Err("That image is no longer here.".into());
+            }
+            before = page.messages.first().map(|m| m.id.clone());
+        };
+        let lang = crate::screenshot::current_settings().ocr_language;
+        let Some(result) = crate::ocr::recognize_file(&path, lang.as_deref())? else {
+            return Err("No text was detected in this image.".into());
+        };
+        core.set_image_ocr(message, Some(result.text), Some(result.markdown)).map_err(user_text)
+    })
+    .await
 }
 
 #[tauri::command]

@@ -710,6 +710,14 @@ export class Store {
     this.changed();
   }
 
+  async recognizeImage(messageId: string) {
+    await this.host.commands.recognizeImage(messageId);
+  }
+
+  async captureScreenshot() {
+    await this.host.commands.captureScreenshot();
+  }
+
   /** Opens an image or a video; anything else is found in All, paging back as far as it takes. */
   async goTo(message: Message) {
     if (message.content.kind === "file" && (message.content.file.image || message.content.file.kind === "video")) {
