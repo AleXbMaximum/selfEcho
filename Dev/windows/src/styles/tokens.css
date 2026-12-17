@@ -43,6 +43,10 @@
   --bubble-width: 520px;
   --content-width: 760px;
   --field-limit: 140px;
+  --wide-control-basis: 280px;
+  --shortcut-width: 112px;
+  --viewer-aside-width: 280px;
+  --ocr-box-height: 280px;
 
   --surface-window: #f3f3f3;
   --surface-layer: #f9f9f9;

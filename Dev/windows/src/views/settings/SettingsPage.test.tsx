@@ -5,7 +5,7 @@ import { Store } from "../../model/store";
 import { StoreContext } from "../useStore";
 import { SettingsPage } from "./SettingsPage";
 
-it("keeps one shortcut available and only shows changes the host saved", async () => {
+it("shows the host's refusal on the row that asked and the switches the host kept", async () => {
   const host = await demoHost(new URLSearchParams("demo=alone"));
   const store = new Store(host);
   store.settings = await host.commands.settings();
@@ -22,24 +22,23 @@ it("keeps one shortcut available and only shows changes the host saved", async (
       vi.waitFor(() => {
         expect(button("Taskbar").getAttribute("aria-checked")).toBe(String(taskbar));
         expect(button("Screen edge").getAttribute("aria-checked")).toBe(String(edge));
-        expect(button("Taskbar").disabled).toBe(!edge);
-        expect(button("Screen edge").disabled).toBe(!taskbar);
       });
+    const refusal = "Choose at least one place to show selfEcho.";
 
     await check(true, false);
-    button("Screen edge").click();
-    await check(true, true);
     button("Taskbar").click();
-    await check(false, true);
-    vi.spyOn(host.commands, "setLaunchers").mockRejectedValueOnce("Could not save shortcuts.");
-    button("Taskbar").click();
-    await vi.waitFor(() => expect(container.textContent).toContain("Could not save shortcuts."));
-    await check(false, true);
-    button("Taskbar").click();
-    await check(true, true);
-    button("Screen edge").click();
+    await vi.waitFor(() => expect(container.textContent).toContain(refusal));
     await check(true, false);
-    expect(container.textContent).not.toContain("Could not save shortcuts.");
+    expect(button("Taskbar").disabled, "the last switch is not greyed out").toBe(false);
+
+    button("Screen edge").click();
+    await check(true, true);
+    expect(container.textContent).not.toContain(refusal);
+
+    vi.spyOn(host.commands, "setLaunchers").mockRejectedValueOnce("Could not save where selfEcho appears.");
+    button("Taskbar").click();
+    await vi.waitFor(() => expect(container.textContent).toContain("Could not save where selfEcho appears."));
+    await check(true, true);
   } finally {
     root.unmount();
   }

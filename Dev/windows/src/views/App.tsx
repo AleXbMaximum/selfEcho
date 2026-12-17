@@ -56,7 +56,7 @@ export function CouldNotStart({ text }: { text: string }) {
 function Page() {
   const store = useStore();
   const words = store.search.trim();
-  if (words !== "") return <SearchPage key={store.expirationRevision} words={words} />;
+  if (words !== "") return <SearchPage words={words} />;
   switch (store.page) {
     case "chat":
       return <ChatPage />;
@@ -155,8 +155,9 @@ function useFileDrops(store: Store) {
     store.host
       .onDrag((drag) => {
         if (drag.kind === "leave") return store.endDrag();
-        const target = entryAt(drag.at.x, drag.at.y);
-        if (target === "local") return store.endDrag();
+        const place = entryAt(drag.at.x, drag.at.y);
+        if (place.kind === "thisDevice") return store.endDrag();
+        const target = place.kind === "conversation" ? place.conversation : null;
         if (drag.kind === "over") store.dragFilesOver(target);
         else void store.dropFiles(drag.paths, target);
       })

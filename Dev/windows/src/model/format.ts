@@ -1,6 +1,6 @@
 // The words and numbers the interface shows. It formats what the core decided and adds nothing.
 
-import type { Activity, Device, Filter, Flow, Message, Platform } from "../bindings";
+import type { Activity, Device, FileCard, Filter, Flow, Message, Platform } from "../bindings";
 
 /** Where days begin and how times read. Tests pass a fixed one; the window uses `systemCalendar()`. */
 export interface Calendar {
@@ -270,4 +270,18 @@ export function sent(done: number, total: number, what: "messages" | "files", to
   const [one, many] = what === "messages" ? ["message", "messages"] : ["file", "files"];
   const count = done === total ? counted(total, one, many) : `${done} of ${counted(total, one, many)}`;
   return `Sent ${count} to ${to}`;
+}
+
+/** What text recognition read from an image: each form trimmed, `""` when absent. */
+export interface Ocr {
+  readonly text: string;
+  readonly markdown: string;
+  /** The line a card shows: the plain text, else the Markdown. */
+  readonly summary: string;
+}
+
+export function ocrOf(file: FileCard): Ocr {
+  const text = file.image?.text?.trim() ?? "";
+  const markdown = file.image?.markdown?.trim() ?? "";
+  return { text, markdown, summary: text !== "" ? text : markdown };
 }

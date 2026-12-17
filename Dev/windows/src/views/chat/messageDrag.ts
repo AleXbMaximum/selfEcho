@@ -42,8 +42,8 @@ export function pressMessage(store: Store, id: string, down: PointerEvent) {
     }
     lastPointer = { x: event.clientX, y: event.clientY };
     for (const follower of followers) follower(lastPointer);
-    const target = entryAt(event.clientX, event.clientY);
-    store.dragOverEntry(target === "local" ? null : target);
+    const place = entryAt(event.clientX, event.clientY);
+    store.dragOverEntry(place.kind === "conversation" ? place.conversation : null);
   };
   const finish = (drop: boolean) => {
     document.removeEventListener("pointermove", move);

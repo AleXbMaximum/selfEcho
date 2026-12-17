@@ -18,7 +18,7 @@ import type {
 } from "../bindings";
 import type { Host } from "../host/host";
 import { everyone, recipientName, recipientOf, sameConversation } from "./conversation";
-import { sent as sentWords } from "./format";
+import { counted, sent as sentWords } from "./format";
 import { advance, type FileProgress, startProgress } from "./progress";
 import { carried, clicked, type Modifiers, noSelection, type Selection, within } from "./selection";
 import { Timeline } from "./timeline";
@@ -82,10 +82,10 @@ export class Store {
   dragging: Dragging | null = null;
   /** The sidebar entry under the pointer while something is dragged. */
   dragOver: Conversation | null = null;
-  expirationRevision = 0;
 
   private version = 0;
   private readonly listeners = new Set<() => void>();
+  private readonly expiryListeners = new Set<(ids: readonly string[]) => void>();
   private notifying = false;
   private begun = false;
   private nextProblem = 1;
@@ -110,6 +110,14 @@ export class Store {
   };
 
   getVersion = () => this.version;
+
+  /** For what holds messages the timeline does not, such as search results, to drop the ones that expired. */
+  onExpired = (listener: (ids: readonly string[]) => void) => {
+    this.expiryListeners.add(listener);
+    return () => {
+      this.expiryListeners.delete(listener);
+    };
+  };
 
   /** One notification for a burst of changes, such as a page and the events that came with it. */
   private changed() {
@@ -206,8 +214,8 @@ export class Store {
         this.refreshViewing(event.messages);
         break;
       case "expired":
-        this.expirationRevision++;
         this.timeline.expire(event.ids, number);
+        for (const listener of this.expiryListeners) listener(event.ids);
         this.selection = within(this.selection, this.order());
         if (this.viewing && event.ids.includes(this.viewing.id)) this.viewing = null;
         break;
@@ -525,11 +533,21 @@ export class Store {
     }
   }
 
+  /** Recalls in order and stops at the first that fails, saying how many went before it. */
   async recall(ids: readonly string[]) {
+    let recalled = 0;
     try {
-      for (const id of ids) await this.host.commands.recall(id);
+      for (const id of ids) {
+        await this.host.commands.recall(id);
+        recalled += 1;
+      }
     } catch (error) {
-      this.report(userText(error));
+      const why = userText(error);
+      this.report(
+        recalled === 0
+          ? `Nothing was recalled. ${why}`
+          : `Recalled ${recalled} of ${counted(ids.length, "message", "messages")}. The rest were not recalled: ${why}`,
+      );
     }
   }
 
@@ -708,14 +726,6 @@ export class Store {
   view(message: Message | null) {
     this.viewing = message;
     this.changed();
-  }
-
-  async recognizeImage(messageId: string) {
-    await this.host.commands.recognizeImage(messageId);
-  }
-
-  async captureScreenshot() {
-    await this.host.commands.captureScreenshot();
   }
 
   /** Opens an image or a video; anything else is found in All, paging back as far as it takes. */

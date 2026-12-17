@@ -410,24 +410,25 @@ export async function demoHost(query: URLSearchParams): Promise<Host> {
     recognizeImage: (messageId) =>
       later(() => {
         const target = messages.find((m) => m.id === messageId);
-        if (target && target.content.kind === "file" && target.content.file.image) {
-          const updated: Message = {
-            ...target,
-            content: {
-              kind: "file",
-              file: {
-                ...target.content.file,
-                image: {
-                  ...target.content.file.image,
-                  text: "Recognized demo text",
-                  markdown: "# Recognized demo text\n\n- Captured offline",
-                },
+        if (!target) throw new Error("That image is no longer here.");
+        if (target.content.kind !== "file" || !target.content.file.image) throw new Error("Only images can be recognized.");
+        if (target.content.file.here.kind !== "yes") throw new Error("Get the image on this device before recognizing text.");
+        const updated: Message = {
+          ...target,
+          content: {
+            kind: "file",
+            file: {
+              ...target.content.file,
+              image: {
+                ...target.content.file.image,
+                text: "Recognized demo text",
+                markdown: "# Recognized demo text\n\n- Captured offline",
               },
             },
-          };
-          messages = messages.map((m) => (m.id === messageId ? updated : m));
-          emit({ kind: "changed", messages: [updated] });
-        }
+          },
+        };
+        messages = messages.map((m) => (m.id === messageId ? updated : m));
+        emit({ kind: "changed", messages: [updated] });
         return null;
       }),
     startAtLogin: () => later(() => atLogin),

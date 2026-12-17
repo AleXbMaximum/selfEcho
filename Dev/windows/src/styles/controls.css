@@ -431,6 +431,10 @@
 .menu-item .icon {
   color: var(--text-secondary);
 }
+.menu-item.is-danger,
+.menu-item.is-danger .icon {
+  color: var(--danger);
+}
 .menu-item:hover,
 .menu-item:focus-visible {
   background: var(--surface-hover);

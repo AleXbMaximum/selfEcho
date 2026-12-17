@@ -233,7 +233,36 @@ describe("Store", () => {
     expect(store.timeline.messages.map((m) => m.id)).toEqual(["b"]);
     expect(store.viewing).toBeNull();
     expect(store.selection.ids.size).toBe(0);
-    expect(store.expirationRevision).toBe(1);
+  });
+
+  it("tells the listeners which messages expired, and stops when one lets go", () => {
+    const { host } = fakeHost({});
+    const store = new Store(host);
+    const heard: (readonly string[])[] = [];
+    const stop = store.onExpired((ids) => heard.push(ids));
+    store.receive({ kind: "core", number: 1, event: { kind: "expired", ids: ["a"] } });
+    stop();
+    store.receive({ kind: "core", number: 2, event: { kind: "expired", ids: ["b"] } });
+    expect(heard).toEqual([["a"]]);
+  });
+
+  it("recalls in order and says how many went before a failure", async () => {
+    const recalled: string[] = [];
+    const { host } = fakeHost({
+      recall: (id) => {
+        if (id === "c") return Promise.reject("This device is offline.");
+        recalled.push(id);
+        return Promise.resolve(null);
+      },
+    });
+    const store = new Store(host);
+    await store.recall(["a", "b", "c", "d"]);
+    await store.recall(["c"]);
+    expect(recalled).toEqual(["a", "b"]);
+    expect(store.problems.map((p) => p.text)).toEqual([
+      "Recalled 2 of 4 messages. The rest were not recalled: This device is offline.",
+      "Nothing was recalled. This device is offline.",
+    ]);
   });
 
   it("offers every conversation but the open one to send to", () => {

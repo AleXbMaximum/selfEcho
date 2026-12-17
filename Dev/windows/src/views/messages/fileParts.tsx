@@ -1,10 +1,11 @@
 import { useState } from "react";
 import type { FileCard, Message } from "../../bindings";
 import { actionShortTitle, actionTitle, type FileAction, fileAction } from "../../model/fileWording";
+import type { Ocr } from "../../model/format";
 import { fraction } from "../../model/progress";
 import type { Store } from "../../model/store";
 import { Icon } from "../controls/Icon";
-import { ProgressBar } from "../controls/controls";
+import { CopyButton, ProgressBar } from "../controls/controls";
 import { useStore } from "../useStore";
 
 export function perform(store: Store, action: FileAction, hash: string): Promise<unknown> {
@@ -87,5 +88,16 @@ export function Preview({ message, name, fit }: { message: Message; name: string
       draggable={false}
       onError={() => setFailed(true)}
     />
+  );
+}
+
+/** Copies what text recognition read: the Markdown and the plain text, each when there is one. */
+export function OcrCopyButtons({ ocr, onError }: { ocr: Ocr; onError: (error: unknown) => void }) {
+  const store = useStore();
+  return (
+    <>
+      {ocr.markdown !== "" && <CopyButton accent label="Copy Markdown" copy={() => store.copy(ocr.markdown)} onError={onError} />}
+      {ocr.text !== "" && <CopyButton label="Copy text" copy={() => store.copy(ocr.text)} onError={onError} />}
+    </>
   );
 }

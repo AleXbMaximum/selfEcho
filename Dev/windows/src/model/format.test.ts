@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Activity, Device, Filter, Flow } from "../bindings";
+import type { Activity, Device, Filter, Flow, ImageInfo } from "../bindings";
 import {
   activityPhrase,
   day,
@@ -10,6 +10,7 @@ import {
   emptyTimeline,
   list,
   moment,
+  ocrOf,
   part,
   sent,
   size,
@@ -17,7 +18,7 @@ import {
   time,
   videoLength,
 } from "./format";
-import { message, utc } from "./testMessages";
+import { card, message, utc } from "./testMessages";
 
 const at = (y: number, m: number, d: number, h = 0, min = 0) => Date.UTC(y, m - 1, d, h, min);
 /** Newer ICU puts a narrow no-break space before AM and PM. */
@@ -223,5 +224,21 @@ describe("messages", () => {
     expect(sent(2, 2, "messages", "Lab PC")).toBe("Sent 2 messages to Lab PC");
     expect(sent(1, 1, "files", "everyone")).toBe("Sent 1 file to everyone");
     expect(sent(1, 3, "files", "everyone")).toBe("Sent 1 of 3 files to everyone");
+  });
+});
+
+describe("ocrOf", () => {
+  const image = (text: string | null, markdown: string | null): ImageInfo => ({ width: 1, height: 1, text, markdown });
+  const cases: { name: string; image: ImageInfo | null; expected: { text: string; markdown: string; summary: string } }[] = [
+    { name: "not an image", image: null, expected: { text: "", markdown: "", summary: "" } },
+    { name: "nothing read yet", image: image(null, null), expected: { text: "", markdown: "", summary: "" } },
+    { name: "blank results count as nothing", image: image("  \n", " "), expected: { text: "", markdown: "", summary: "" } },
+    { name: "both forms, trimmed, summary is the text", image: image(" Hi \n", "\n# Hi"), expected: { text: "Hi", markdown: "# Hi", summary: "Hi" } },
+    { name: "Markdown only", image: image(null, "# Hi"), expected: { text: "", markdown: "# Hi", summary: "# Hi" } },
+  ];
+  it("trims both forms and summarizes with the text, else the Markdown", () => {
+    for (const { name, image: info, expected } of cases) {
+      expect(ocrOf(card({ kind: "waiting" }, { image: info })), name).toEqual(expected);
+    }
   });
 });

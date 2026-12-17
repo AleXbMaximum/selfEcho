@@ -1,14 +1,14 @@
 import { type MouseEvent, useState } from "react";
 import type { FileCard, FileKind, Message } from "../../bindings";
 import { recipientName, sendTargets } from "../../model/conversation";
-import { counted, videoLength } from "../../model/format";
+import { counted, ocrOf, videoLength } from "../../model/format";
 import { actionTitle, type FileAction, fileAction, fileStatus } from "../../model/fileWording";
 import type { Store } from "../../model/store";
 import { pressMessage } from "../chat/messageDrag";
 import { Icon, type IconName } from "../controls/Icon";
-import { CopyButton, FileName, InlineError, Menu, type MenuItem, type MenuSection } from "../controls/controls";
+import { CopyButton, Dialog, FileName, InlineError, Menu, type MenuItem, type MenuSection } from "../controls/controls";
 import { type Attempts, useAttempt, useStore } from "../useStore";
-import { ArrivingBar, FileActionButton, KeepButton, perform, Preview } from "./fileParts";
+import { ArrivingBar, FileActionButton, KeepButton, OcrCopyButtons, perform, Preview } from "./fileParts";
 
 export const kindIcons: Record<FileKind, IconName> = { image: "image", video: "video", pdf: "pdf", other: "file" };
 
@@ -29,6 +29,7 @@ export function MessageView({ message, found }: { message: Message; found?: bool
   const store = useStore();
   const tries = useAttempt();
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const [recalling, setRecalling] = useState<readonly string[] | null>(null);
   const content = message.content;
   const selected = store.selection.ids.has(message.id);
   const classes = ["message", message.isMine ? "is-mine" : "", found ? "is-found" : "", selected ? "is-selected" : ""].filter(Boolean).join(" ");
@@ -45,59 +46,67 @@ export function MessageView({ message, found }: { message: Message; found?: bool
   };
 
   return (
-    <div
-      className={classes}
-      data-message-id={message.id}
-      onPointerDown={(e) => pressMessage(store, message.id, e.nativeEvent)}
-      onClickCapture={choose}
-      onClick={(e) => {
-        if (e.target instanceof Element && e.target.closest(controls)) return;
-        store.select(message.id, { toggle: false, range: false });
-      }}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        setMenuAt({ x: e.clientX, y: e.clientY });
-      }}
-    >
-      <div className="message-line">
-        {content.kind === "text" ? (
-          <p className="bubble">{content.text}</p>
-        ) : content.file.image ? (
-          <ImageCard message={message} file={content.file} tries={tries} />
-        ) : content.file.video ? (
-          <VideoCard message={message} file={content.file} tries={tries} />
-        ) : (
-          <FileCardView message={message} file={content.file} tries={tries} />
-        )}
-        <div className={message.kept ? "message-tools is-kept" : "message-tools"}>
-          {content.kind === "text" && <CopyButton compact label="Copy" copy={() => store.copy(content.text)} onError={tries.fail} />}
-          <KeepButton message={message} attempt={tries.attempt} />
-          <button
-            type="button"
-            className="icon-button small"
-            aria-label="More"
-            aria-haspopup="menu"
-            title="More, including Send to"
-            onClick={(e) => {
-              const box = e.currentTarget.getBoundingClientRect();
-              setMenuAt({ x: box.left, y: box.bottom });
-            }}
-          >
-            <Icon name="more" />
-          </button>
+    <>
+      <div
+        className={classes}
+        data-message-id={message.id}
+        onPointerDown={(e) => pressMessage(store, message.id, e.nativeEvent)}
+        onClickCapture={choose}
+        onClick={(e) => {
+          if (e.target instanceof Element && e.target.closest(controls)) return;
+          store.select(message.id, { toggle: false, range: false });
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenuAt({ x: e.clientX, y: e.clientY });
+        }}
+      >
+        <div className="message-line">
+          {content.kind === "text" ? (
+            <p className="bubble">{content.text}</p>
+          ) : content.file.image ? (
+            <ImageCard message={message} file={content.file} tries={tries} />
+          ) : content.file.video ? (
+            <VideoCard message={message} file={content.file} tries={tries} />
+          ) : (
+            <FileCardView message={message} file={content.file} tries={tries} />
+          )}
+          <div className={message.kept ? "message-tools is-kept" : "message-tools"}>
+            {content.kind === "text" && <CopyButton compact label="Copy" copy={() => store.copy(content.text)} onError={tries.fail} />}
+            <KeepButton message={message} attempt={tries.attempt} />
+            <button
+              type="button"
+              className="icon-button small"
+              aria-label="More"
+              aria-haspopup="menu"
+              title="More, including Send to"
+              onClick={(e) => {
+                const box = e.currentTarget.getBoundingClientRect();
+                setMenuAt({ x: box.left, y: box.bottom });
+              }}
+            >
+              <Icon name="more" />
+            </button>
+          </div>
         </div>
+        {selected && <span className="visually-hidden">Selected</span>}
+        <InlineError text={tries.error} />
+        {menuAt && (
+          <Menu at={menuAt} label="Message" sections={messageMenu(store, message, tries, setRecalling)} onClose={() => setMenuAt(null)} />
+        )}
       </div>
-      {selected && <span className="visually-hidden">Selected</span>}
-      <InlineError text={tries.error} />
-      {menuAt && (
-        <Menu at={menuAt} label="Message" sections={messageMenu(store, message, tries)} onClose={() => setMenuAt(null)} />
-      )}
-    </div>
+      {recalling && <RecallDialog ids={recalling} onClose={() => setRecalling(null)} />}
+    </>
   );
 }
 
 /** What can be done with a message; Send to takes the selection when the message is in it. */
-function messageMenu(store: Store, message: Message, tries: Attempts): MenuSection[] {
+function messageMenu(
+  store: Store,
+  message: Message,
+  tries: Attempts,
+  askRecall: (ids: readonly string[]) => void,
+): MenuSection[] {
   const first: MenuItem[] = [];
   const content = message.content;
   if (content.kind === "text") {
@@ -115,12 +124,11 @@ function messageMenu(store: Store, message: Message, tries: Attempts): MenuSecti
       icon: icons[action.kind],
       run: () => tries.attempt(() => perform(store, action, file.hash)),
     });
-    const markdown = file.image?.markdown;
-    if (markdown) first.push({ label: "Copy Markdown", icon: "copy", run: () => tries.attempt(() => store.copy(markdown)) });
-    const text = file.image?.text;
-    if (text) first.push({ label: "Copy text", icon: "copy", run: () => tries.attempt(() => store.copy(text)) });
+    const { markdown, text } = ocrOf(file);
+    if (markdown !== "") first.push({ label: "Copy Markdown", icon: "copy", run: () => tries.attempt(() => store.copy(markdown)) });
+    if (text !== "") first.push({ label: "Copy text", icon: "copy", run: () => tries.attempt(() => store.copy(text)) });
     if (file.image && file.here.kind === "yes") {
-      first.push({ label: "Recognize text", icon: "text", run: () => tries.attempt(() => store.recognizeImage(message.id)) });
+      first.push({ label: "Recognize text", icon: "text", run: () => tries.attempt(() => store.host.commands.recognizeImage(message.id)) });
     }
   }
   first.push({
@@ -136,10 +144,45 @@ function messageMenu(store: Store, message: Message, tries: Attempts): MenuSecti
     items: [{
       label: ids.length > 1 ? "Recall " + counted(ids.length, "message", "messages") : "Recall",
       icon: "recall",
-      run: () => void store.recall(ids),
+      danger: true,
+      run: () => askRecall(ids),
     }],
   });
   return sections;
+}
+
+/** Recalling removes the messages from every device, which nothing undoes, so it asks first. */
+function RecallDialog({ ids, onClose }: { ids: readonly string[]; onClose: () => void }) {
+  const store = useStore();
+  const what = counted(ids.length, "message", "messages");
+  return (
+    <Dialog label={`Recall ${what}?`} className="confirm" onClose={onClose}>
+      <div className="confirm-body">
+        <h2>Recall {what} from every device?</h2>
+        <p>
+          {ids.length > 1
+            ? "Every device deletes them, along with any copies selfEcho saved of their files."
+            : "Every device deletes it, along with any copy selfEcho saved of its file."}{" "}
+          This cannot be undone.
+        </p>
+      </div>
+      <div className="confirm-buttons">
+        <button
+          type="button"
+          className="button accent danger-fill"
+          onClick={() => {
+            onClose();
+            void store.recall(ids);
+          }}
+        >
+          Recall
+        </button>
+        <button type="button" className="button" data-autofocus onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+    </Dialog>
+  );
 }
 
 /** Everyone and each other device but the open conversation; `null` when there is nowhere else. */
@@ -210,9 +253,7 @@ export function ImageCard({ message, file, tries }: { message: Message; file: Fi
   const info = file.image;
   if (!info) throw new Error("ImageCard needs an image.");
   const { width, height } = cardSize(info.width, info.height);
-  const text = info.text?.trim() ?? "";
-  const markdown = info.markdown?.trim() ?? "";
-  const summary = text !== "" ? text : markdown;
+  const ocr = ocrOf(file);
   return (
     <div className="card media-card" style={{ width }}>
       <button
@@ -225,15 +266,14 @@ export function ImageCard({ message, file, tries }: { message: Message; file: Fi
       >
         <Preview message={message} name={file.name} fit="contain" />
       </button>
-      {summary !== "" && (
+      {ocr.summary !== "" && (
         <div className="image-ocr">
           <div className="image-ocr-line">
             <Icon name="text" className="media-row-icon" />
-            <p className="image-text selectable">{summary.replaceAll("\n", " / ")}</p>
+            <p className="image-text selectable">{ocr.summary.replaceAll("\n", " / ")}</p>
           </div>
           <div className="image-ocr-actions">
-            {markdown !== "" && <CopyButton accent label="Copy MD" copy={() => store.copy(markdown)} onError={tries.fail} />}
-            {text !== "" && <CopyButton label="Copy text" copy={() => store.copy(text)} onError={tries.fail} />}
+            <OcrCopyButtons ocr={ocr} onError={tries.fail} />
             <button type="button" className="button small" onClick={() => store.view(message)}>
               Inspect
             </button>

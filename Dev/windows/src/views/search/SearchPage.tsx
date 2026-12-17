@@ -18,11 +18,14 @@ export function SearchPage({ words }: { words: string }) {
 
   useEffect(() => {
     let current = true;
+    // A message that expires while the core searches can still be in its answer.
+    const gone = new Set<string>();
+    const stopListening = store.onExpired((ids) => ids.forEach((id) => gone.add(id)));
     const timer = setTimeout(() => {
       store.find(words).then(
         (results) => {
           if (!current) return;
-          setFound({ words, results });
+          setFound({ words, results: results.filter((message) => !gone.has(message.id)) });
           setError(null);
         },
         (failure: unknown) => {
@@ -33,8 +36,21 @@ export function SearchPage({ words }: { words: string }) {
     return () => {
       current = false;
       clearTimeout(timer);
+      stopListening();
     };
   }, [store, words]);
+
+  useEffect(
+    () =>
+      store.onExpired((ids) =>
+        setFound((now) =>
+          now === null
+            ? now
+            : { ...now, results: now.results.filter((message) => !ids.includes(message.id)) },
+        ),
+      ),
+    [store],
+  );
 
   return (
     <div className="search-page">
