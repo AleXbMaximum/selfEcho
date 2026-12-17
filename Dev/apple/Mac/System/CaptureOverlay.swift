@@ -48,16 +48,22 @@ final class CaptureOverlayController {
                 defaultConversation: defaultConversation,
                 onActivateDisplay: { [weak self] active in self?.clearOtherSelections(except: active) },
                 onSendImage: { [weak self] image, scale, cfg, conv, ocr in
-                    self?.close()
-                    self?.onSendImage(image, scale, cfg, conv, ocr)
+                    guard let self else { return }
+                    let handler = self.onSendImage
+                    self.close()
+                    handler(image, scale, cfg, conv, ocr)
                 },
                 onSendText: { [weak self] text, conv in
-                    self?.close()
-                    self?.onSendText(text, conv)
+                    guard let self else { return }
+                    let handler = self.onSendText
+                    self.close()
+                    handler(text, conv)
                 },
                 onCopyImage: { [weak self] image, scale, cfg in
-                    self?.close()
-                    self?.onCopyImage(image, scale, cfg)
+                    guard let self else { return }
+                    let handler = self.onCopyImage
+                    self.close()
+                    handler(image, scale, cfg)
                 },
                 onCopyText: { [weak self] text in
                     self?.onCopyText(text)
@@ -81,6 +87,7 @@ final class CaptureOverlayController {
             panel.orderFrontRegardless()
             if panel.frame.contains(mouse) {
                 keyPanel = panel
+                panel.refreshHover(atGlobalPoint: mouse)
             }
         }
         (keyPanel ?? panels.first)?.makeKey()
@@ -122,7 +129,7 @@ private final class CapturePanel: NSPanel {
     ) {
         super.init(
             contentRect: capture.screenFrame,
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
@@ -161,6 +168,11 @@ private final class CapturePanel: NSPanel {
 
     func clearSelection() {
         canvas?.clearSelection()
+    }
+
+    func refreshHover(atGlobalPoint globalPoint: CGPoint) {
+        let local = CGPoint(x: globalPoint.x - frame.minX, y: globalPoint.y - frame.minY)
+        canvas?.updateHover(at: local)
     }
 }
 
@@ -303,6 +315,16 @@ private final class CaptureCanvasView: NSView {
         super.keyDown(with: event)
     }
 
+    func updateHover(at point: CGPoint) {
+        pointerLocation = point
+        guard selection == nil else { return }
+        let next = capture.windowRects.first { $0.contains(point) }
+        if next != hoveredWindow {
+            hoveredWindow = next
+            needsDisplay = true
+        }
+    }
+
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         pointerLocation = point
@@ -310,11 +332,7 @@ private final class CaptureCanvasView: NSView {
             updateCursor(at: point)
             return
         }
-        let next = capture.windowRects.first { $0.contains(point) }
-        if next != hoveredWindow {
-            hoveredWindow = next
-            needsDisplay = true
-        }
+        updateHover(at: point)
         NSCursor.crosshair.set()
     }
 
@@ -582,6 +600,14 @@ private final class CaptureCanvasView: NSView {
     }
 
     private func layoutToolbar() {
+        applyToolbarFrame()
+        // SwiftUI @Observable popover changes apply on the next layout turn; re-measure once settled.
+        DispatchQueue.main.async { [weak self] in
+            self?.applyToolbarFrame()
+        }
+    }
+
+    private func applyToolbarFrame() {
         guard let selection, let host = toolbarHost else { return }
         host.layoutSubtreeIfNeeded()
         let size = host.fittingSize

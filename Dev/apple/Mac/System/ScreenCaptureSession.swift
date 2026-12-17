@@ -58,27 +58,10 @@ enum ScreenCaptureSession {
         }
         guard !screensInfo.isEmpty else { throw ScreenCaptureError.noDisplays }
 
-        // Primary display height converts ScreenCaptureKit top-left coordinates to AppKit bottom-left.
+        // Quartz window coordinates have origin at the top-left of the primary display (origin 0,0).
         let primaryHeight = screensInfo.first(where: { $0.frame.origin == .zero })?.frame.height
             ?? screensInfo[0].frame.height
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-
-        let allWindows: [CGRect] = content.windows.compactMap { window in
-            guard window.isOnScreen,
-                  window.owningApplication?.processID != ownPID,
-                  window.windowLayer == 0,
-                  window.frame.width >= 32,
-                  window.frame.height >= 32
-            else {
-                return nil
-            }
-            return CGRect(
-                x: window.frame.minX,
-                y: primaryHeight - window.frame.maxY,
-                width: window.frame.width,
-                height: window.frame.height
-            )
-        }
+        let allWindows = frontToBackWindows(primaryHeight: primaryHeight)
 
         var captures: [DisplayCapture] = []
         for info in screensInfo {
@@ -138,5 +121,44 @@ enum ScreenCaptureSession {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    /// Queries WindowServer directly in guaranteed front-to-back z-order, skipping invisible helper
+    /// windows and system chrome overlays.
+    private static func frontToBackWindows(primaryHeight: CGFloat) -> [CGRect] {
+        guard let list = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return []
+        }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let ignoredOwners: Set<String> = [
+            "Window Server", "Dock", "Control Center", "Notification Center", "Wallpaper", "Spotlight",
+        ]
+        var rects: [CGRect] = []
+        for entry in list {
+            guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pid = entry[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID
+            else { continue }
+            if let alpha = entry[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { continue }
+            if let onscreen = entry[kCGWindowIsOnscreen as String] as? Bool, !onscreen { continue }
+            if let owner = entry[kCGWindowOwnerName as String] as? String, ignoredOwners.contains(owner) {
+                continue
+            }
+            guard let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let quartzRect = CGRect(dictionaryRepresentation: boundsDict),
+                  quartzRect.width >= 48, quartzRect.height >= 48
+            else { continue }
+
+            let appKitRect = CGRect(
+                x: quartzRect.minX,
+                y: primaryHeight - quartzRect.maxY,
+                width: quartzRect.width,
+                height: quartzRect.height
+            )
+            rects.append(appKitRect)
+        }
+        return rects
     }
 }

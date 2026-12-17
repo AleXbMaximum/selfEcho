@@ -293,11 +293,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 let encoded = try await Task.detached {
                     try ScreenshotEncoder.encode(image, backingScale: backingScale, settings: settings)
                 }.value
-                NSPasteboard.general.clearContents()
-                let type: NSPasteboard.PasteboardType = settings.isLossless
+                let primaryType: NSPasteboard.PasteboardType = settings.isLossless
                     ? .png
                     : NSPasteboard.PasteboardType("public.jpeg")
-                NSPasteboard.general.setData(encoded.data, forType: type)
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                if let tiff = NSImage(data: encoded.data)?.tiffRepresentation {
+                    pb.declareTypes([primaryType, .tiff], owner: nil)
+                    pb.setData(encoded.data, forType: primaryType)
+                    pb.setData(tiff, forType: .tiff)
+                } else {
+                    pb.declareTypes([primaryType], owner: nil)
+                    pb.setData(encoded.data, forType: primaryType)
+                }
             } catch {
                 model.store?.report(userMessage(for: error))
             }
