@@ -39,6 +39,7 @@ struct MainView: View {
     @State private var quickLookID: String?
     @State private var quickLookURL: URL?
     @State private var previewing: Message?
+    @State private var inspecting: Message?
     @State private var playing: PlayingVideo?
     @State private var dropTargeted = false
     @State private var narrow = true
@@ -60,12 +61,16 @@ struct MainView: View {
         .onChange(of: navigation.searchFocus) { searchFocused = true }
         .onReceive(store.expirations) { ids in
             if let id = previewing?.id, ids.contains(id) { previewing = nil }
+            if let id = inspecting?.id, ids.contains(id) { inspecting = nil }
             if let id = playing?.id, ids.contains(id) { playing = nil }
             if let id = quickLookID, ids.contains(id) { quickLookURL = nil }
         }
         .quickLookPreview($quickLookURL)
         .sheet(item: $previewing) { message in
             MediaPreviewSheet(message: message, store: store)
+        }
+        .sheet(item: $inspecting) { message in
+            ImageInspectorSheet(messageID: message.id, store: store, actions: actions)
         }
         .sheet(item: $playing) { video in
             VideoPlayerSheet(video: video)
@@ -74,7 +79,9 @@ struct MainView: View {
             reveal: { actions.reveal($0) },
             open: { open($0) },
             copy: { actions.copy($0) },
-            forward: { actions.forward($0, to: $1) }
+            forward: { actions.forward($0, to: $1) },
+            inspectOcr: { inspecting = $0 },
+            recognizeText: { actions.recognizeText($0) }
         ))
         .onChange(of: store.timeline.conversation) { navigation.selection.clear() }
         .onChange(of: store.timeline.filter) { navigation.selection.clear() }

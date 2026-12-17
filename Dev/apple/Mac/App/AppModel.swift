@@ -34,6 +34,9 @@ final class AppModel {
     let navigation = MainNavigation()
     var launchers = MacLaunchers()
     var launcherError: String?
+    var shortcuts = ShortcutPreferences.defaults
+    var shortcutErrors: [GlobalHotKeys.Action: String] = [:]
+    var screenshotSettings = ScreenshotSettings()
     /// Called once the store exists, before it reads anything or applies an event.
     @ObservationIgnored var onReady: ((SelfEchoStore) -> Void)?
 

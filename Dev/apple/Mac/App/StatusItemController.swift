@@ -27,8 +27,25 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let delegate else { return }
         menu.removeAllItems()
-        menu.addItem(MainMenu.item("Open selfEcho", #selector(AppDelegate.showMain), "l", delegate, [.command, .option]))
+        let toggle = delegate.model.shortcuts.toggleWindow
+        menu.addItem(MainMenu.item(
+            "Open selfEcho",
+            #selector(AppDelegate.showMain),
+            toggle?.menuKeyEquivalent ?? "",
+            delegate,
+            toggle?.cocoaModifiers ?? []
+        ))
         let ready = delegate.model.store != nil
+        let captureShortcut = delegate.model.shortcuts.captureScreenshot
+        let capture = MainMenu.item(
+            "Capture screenshot",
+            #selector(AppDelegate.captureScreenshot),
+            captureShortcut?.menuKeyEquivalent ?? "",
+            delegate,
+            captureShortcut?.cocoaModifiers ?? []
+        )
+        capture.isEnabled = ready
+        menu.addItem(capture)
         let send = MainMenu.item("Send clipboard", #selector(AppDelegate.sendClipboardToAll), "", delegate)
         send.isEnabled = ready
         menu.addItem(send)

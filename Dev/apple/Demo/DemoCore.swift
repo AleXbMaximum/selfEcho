@@ -228,7 +228,7 @@ final class DemoCore: SelfEchoProtocol {
         var video: VideoInfo?
         switch preview {
         case .image(let preview):
-            image = ImageInfo(width: preview.width, height: preview.height, preview: preview.bytes, text: nil)
+            image = ImageInfo(width: preview.width, height: preview.height, preview: preview.bytes, text: nil, markdown: nil)
         case .video(let preview):
             video = VideoInfo(width: preview.width, height: preview.height, durationMs: preview.durationMs,
                               poster: preview.poster)
@@ -309,6 +309,26 @@ final class DemoCore: SelfEchoProtocol {
             return state.messages[index]
         }
         guard let changed else { throw SelfEchoError.NotFound(message: "That message is no longer here.") }
+        emit(.changed(messages: [changed]))
+    }
+
+    func setImageOcr(message: String, text: String?, markdown: String?) throws {
+        let changed = state.withLock { state -> Message? in
+            guard let index = state.messages.firstIndex(where: { $0.id == message }),
+                  case .file(var file) = state.messages[index].content,
+                  var image = file.image
+            else { return nil }
+            if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                image.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let markdown, !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                image.markdown = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            file.image = image
+            state.messages[index].content = .file(file: file)
+            return state.messages[index]
+        }
+        guard let changed else { throw SelfEchoError.NotFound(message: "That image is no longer here.") }
         emit(.changed(messages: [changed]))
     }
 

@@ -99,6 +99,86 @@ struct DeviceSettingsForm: View {
                     }
                 }
                 Section {
+                    ShortcutRow(
+                        title: "Open or hide selfEcho",
+                        subtitle: "Bring the window to the front, or hide it if already active.",
+                        shortcut: model.shortcuts.toggleWindow,
+                        error: model.shortcutErrors[.toggleWindow],
+                        onRecordingChanged: { actions.setRecordingShortcut($0) },
+                        onChange: { next in actions.updateShortcuts { $0.toggleWindow = next } }
+                    )
+                    ShortcutRow(
+                        title: "Capture screenshot",
+                        subtitle: "Freeze the screen to select a region or window.",
+                        shortcut: model.shortcuts.captureScreenshot,
+                        error: model.shortcutErrors[.captureScreenshot],
+                        onRecordingChanged: { actions.setRecordingShortcut($0) },
+                        onChange: { next in actions.updateShortcuts { $0.captureScreenshot = next } }
+                    )
+                } header: {
+                    HStack {
+                        Text("Shortcuts")
+                        Spacer()
+                        Button("Reset defaults") {
+                            actions.updateShortcuts { $0 = .defaults }
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.callout)
+                    }
+                }
+                Section("Screenshots & OCR") {
+                    Picker("Resolution", selection: Binding(
+                        get: { model.screenshotSettings.scale },
+                        set: { next in actions.updateScreenshotSettings { $0.scale = next } }
+                    )) {
+                        ForEach(ScreenshotScale.allCases, id: \.self) { scale in
+                            Text(scale.title).tag(scale)
+                        }
+                    }
+                    Picker("Image quality", selection: Binding(
+                        get: { model.screenshotSettings.preset },
+                        set: { next in actions.updateScreenshotSettings { $0.applyPreset(next) } }
+                    )) {
+                        ForEach(ScreenshotPreset.allCases, id: \.self) { preset in
+                            Text(preset.title).tag(preset)
+                        }
+                    }
+                    if !model.screenshotSettings.isLossless {
+                        LabeledContent {
+                            HStack(spacing: 10) {
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(model.screenshotSettings.effectiveJpegQuality) },
+                                        set: { value in actions.updateScreenshotSettings { $0.setCustomQuality(Int(value.rounded())) } }
+                                    ),
+                                    in: Double(ScreenshotSettings.minJpegQuality)...Double(ScreenshotSettings.maxJpegQuality),
+                                    step: 1
+                                )
+                                .frame(width: 140)
+                                Text("\(model.screenshotSettings.effectiveJpegQuality)%")
+                                    .font(.callout.monospacedDigit())
+                                    .frame(width: 40, alignment: .trailing)
+                            }
+                        } label: {
+                            Text("JPEG quality")
+                        }
+                    }
+                    Toggle(isOn: Binding(
+                        get: { model.screenshotSettings.autoOcrScreenshots },
+                        set: { next in actions.updateScreenshotSettings { $0.autoOcrScreenshots = next } }
+                    )) {
+                        Text("Recognize text in screenshots automatically")
+                        Text("Runs offline with Apple Vision and syncs Markdown to every device.")
+                    }
+                    Toggle(isOn: Binding(
+                        get: { model.screenshotSettings.autoOcrPastedImages },
+                        set: { next in actions.updateScreenshotSettings { $0.autoOcrPastedImages = next } }
+                    )) {
+                        Text("Also recognize pasted images")
+                        Text("Recognize text when pasting an image from the clipboard.")
+                    }
+                }
+                Section {
                     Picker(selection: binding(\.fileDays)) {
                         ForEach(options([7, 14, 30, 60, 90], current: settings.fileDays), id: \.self) { days in
                             Text("\(days) days").tag(UInt32?.some(days))
@@ -242,6 +322,88 @@ struct DeviceSettingsForm: View {
             loginError = "Could not change this. \(error.localizedDescription)"
         }
         startsAtLogin = SMAppService.mainApp.status == .enabled
+    }
+}
+
+private struct ShortcutRow: View {
+    let title: String
+    let subtitle: String
+    let shortcut: ShortcutKey?
+    let error: String?
+    let onRecordingChanged: (Bool) -> Void
+    let onChange: (ShortcutKey?) -> Void
+
+    @State private var recording = false
+    @State private var monitor: Any?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent {
+                HStack(spacing: 6) {
+                    Button(recording ? "Press keys…" : (shortcut?.displayString ?? "Not set")) {
+                        toggleRecording()
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .font(.body.monospaced())
+                    .tint(recording ? .accentColor : nil)
+                    if shortcut != nil && !recording {
+                        Button {
+                            onChange(nil)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .help("Disable shortcut")
+                        .accessibilityLabel("Disable \(title)")
+                    }
+                }
+            } label: {
+                Text(title)
+                Text(subtitle)
+            }
+            if let error {
+                Text(error)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
+        }
+        .onDisappear { stopRecording() }
+    }
+
+    private func toggleRecording() {
+        if recording {
+            stopRecording()
+            return
+        }
+        recording = true
+        onRecordingChanged(true)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { // Escape
+                stopRecording()
+                return nil
+            }
+            guard let captured = ShortcutKey(event: event) else {
+                NSSound.beep()
+                return nil
+            }
+            stopRecording()
+            onChange(captured)
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        if recording {
+            recording = false
+            onRecordingChanged(false)
+        }
     }
 }
 

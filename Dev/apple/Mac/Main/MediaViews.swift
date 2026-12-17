@@ -111,7 +111,7 @@ struct MediaPreviewSheet: View {
                         .frame(minWidth: 480, maxWidth: 820, minHeight: 300, maxHeight: 620)
                         .accessibilityLabel(file.video == nil ? "Preview of \(file.name)" : "Poster of \(file.name)")
                 }
-                if let text = file.image?.text {
+                if let text = file.image?.text, !text.isEmpty {
                     Text(text)
                         .textSelection(.enabled)
                 }
@@ -122,7 +122,12 @@ struct MediaPreviewSheet: View {
                 }
                 GlassEffectContainer(spacing: 10) {
                     HStack {
-                        if let text = file.image?.text {
+                        if let markdown = file.image?.markdown, !markdown.isEmpty {
+                            Button("Copy Markdown") { handlers.copy(markdown) }
+                                .buttonStyle(.glass)
+                                .buttonBorderShape(.capsule)
+                        }
+                        if let text = file.image?.text, !text.isEmpty {
                             Button("Copy text") { handlers.copy(text) }
                                 .buttonStyle(.glass)
                                 .buttonBorderShape(.capsule)
@@ -151,5 +156,141 @@ struct MediaPreviewSheet: View {
             }
             .padding(20)
         }
+    }
+}
+
+/// Inspects an image's recognized Markdown and plain text alongside its picture.
+struct ImageInspectorSheet: View {
+    let messageID: String
+    let store: SelfEchoStore
+    let actions: MacActions
+    @State private var mode: Mode = .markdown
+    @State private var recognizing = false
+    @Environment(\.dismiss) private var dismiss
+
+    enum Mode: String, CaseIterable {
+        case markdown = "Markdown"
+        case plain = "Plain text"
+    }
+
+    private var message: Message? {
+        store.timeline.messages.first { $0.id == messageID }
+    }
+
+    var body: some View {
+        if let message, case .file(let file) = message.content, let info = file.image {
+            let markdown = info.markdown?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let plain = info.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let activeText = mode == .markdown && !markdown.isEmpty ? markdown : (plain.isEmpty ? markdown : plain)
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(file.name)
+                            .font(.headline)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("\(message.fromName), \(Format.time(message.atMs)) · \(info.width)×\(info.height)")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if case .yes = file.here {
+                        Button(recognizing ? "Recognizing…" : "Recognize again") {
+                            recognizing = true
+                            actions.recognizeText(message)
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(600))
+                                recognizing = false
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .disabled(recognizing)
+                    }
+                }
+
+                HStack(alignment: .top, spacing: 16) {
+                    if let image = localImage(for: file) ?? PreviewImages.image(for: file) {
+                        Image(platformImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: SelfEchoMetrics.tileRadius, style: .continuous))
+                            .frame(maxWidth: 340, maxHeight: 380)
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Text in the image")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if !markdown.isEmpty && !plain.isEmpty {
+                                Picker("", selection: $mode) {
+                                    ForEach(Mode.allCases, id: \.self) { item in
+                                        Text(item.rawValue).tag(item)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(width: 170)
+                            }
+                        }
+
+                        ScrollView {
+                            Text(activeText.isEmpty ? "No text recognized yet." : activeText)
+                                .font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(10)
+                        .frame(minWidth: 320, maxHeight: 340)
+                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    if !markdown.isEmpty {
+                        Button("Copy Markdown") { actions.copy(markdown) }
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.capsule)
+                    }
+                    if !plain.isEmpty {
+                        Button("Copy text") { actions.copy(plain) }
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                    }
+                    if !activeText.isEmpty {
+                        Button("Send as text") {
+                            actions.sendText(activeText, to: store.timeline.conversation)
+                            dismiss()
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                    }
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
+            .padding(20)
+            .frame(minWidth: 720, minHeight: 460)
+            .onAppear {
+                if markdown.isEmpty && !plain.isEmpty { mode = .plain }
+            }
+        } else {
+            VStack(spacing: 12) {
+                Text("That image is no longer here.")
+                    .foregroundStyle(.secondary)
+                Button("Done") { dismiss() }
+            }
+            .padding(24)
+        }
+    }
+
+    private func localImage(for file: FileCard) -> NSImage? {
+        guard case .yes(let path) = file.here else { return nil }
+        return NSImage(contentsOfFile: path)
     }
 }

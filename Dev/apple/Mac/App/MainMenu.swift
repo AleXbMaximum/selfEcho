@@ -25,6 +25,7 @@ enum MainMenu {
         add(app, to: main)
 
         let file = NSMenu(title: "File")
+        file.addItem(item("Capture screenshot", #selector(AppDelegate.captureScreenshot), "a", delegate, [.command, .option]))
         file.addItem(item("Send files…", #selector(AppDelegate.attachFiles), "o", delegate))
         file.addItem(item("Send clipboard", #selector(AppDelegate.sendClipboard), "v", delegate, [.command, .option]))
         file.addItem(item("Open folder", #selector(AppDelegate.openFolder), "", delegate))

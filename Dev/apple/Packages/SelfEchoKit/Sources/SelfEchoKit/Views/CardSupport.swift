@@ -19,17 +19,25 @@ public struct CardHandlers: Sendable {
     public var copy: @MainActor @Sendable (String) -> Void
     /// Sends messages again, by id and oldest first, to a conversation, and tells how it went.
     public var forward: @MainActor @Sendable ([String], Conversation) -> Void
+    /// Opens the text and Markdown inspector for an image message.
+    public var inspectOcr: @MainActor @Sendable (Message) -> Void
+    /// Runs offline OCR on a local image message and syncs the result.
+    public var recognizeText: @MainActor @Sendable (Message) -> Void
 
     public init(
         reveal: @escaping @MainActor @Sendable (String) -> Void,
         open: @escaping @MainActor @Sendable (Message) -> Void,
         copy: @escaping @MainActor @Sendable (String) -> Void,
-        forward: @escaping @MainActor @Sendable ([String], Conversation) -> Void
+        forward: @escaping @MainActor @Sendable ([String], Conversation) -> Void,
+        inspectOcr: @escaping @MainActor @Sendable (Message) -> Void = { _ in },
+        recognizeText: @escaping @MainActor @Sendable (Message) -> Void = { _ in }
     ) {
         self.reveal = reveal
         self.open = open
         self.copy = copy
         self.forward = forward
+        self.inspectOcr = inspectOcr
+        self.recognizeText = recognizeText
     }
 
     public static let none = CardHandlers(reveal: { _ in }, open: { _ in }, copy: { _ in }, forward: { _, _ in })

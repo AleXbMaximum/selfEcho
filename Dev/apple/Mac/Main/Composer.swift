@@ -85,7 +85,10 @@ struct Composer: View {
         let conversation = store.timeline.conversation
         Task {
             do {
-                try await Pasteboard.send(contents, with: store, to: conversation)
+                if let sent = try await Pasteboard.send(contents, with: store, to: conversation),
+                   case .image(let data) = contents {
+                    actions.autoRecognizePasted(sent.id, data: data)
+                }
                 error = nil
             } catch {
                 self.error = userMessage(for: error)

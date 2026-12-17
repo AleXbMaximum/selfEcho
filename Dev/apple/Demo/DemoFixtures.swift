@@ -165,8 +165,8 @@ enum DemoFixtures {
     }
 
     static func card(_ hash: String, _ name: String, _ size: UInt64, here: Here, holders: [String],
-                     image: ImagePreview? = nil, imageText: String? = nil, video: VideoInfo? = nil) -> FileCard {
-        let imageInfo = image.map { ImageInfo(width: $0.width, height: $0.height, preview: $0.bytes, text: imageText) }
+                     image: ImagePreview? = nil, imageText: String? = nil, imageMarkdown: String? = nil, video: VideoInfo? = nil) -> FileCard {
+        let imageInfo = image.map { ImageInfo(width: $0.width, height: $0.height, preview: $0.bytes, text: imageText, markdown: imageMarkdown) }
         return FileCard(hash: hash, name: name, size: size, kind: kind(name: name, image: imageInfo != nil, video: video != nil),
                         image: imageInfo, video: video, here: here, holders: holders, canGet: holders.contains(pc))
     }

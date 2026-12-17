@@ -16,6 +16,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if let dir = options.dataDir { return "MacLaunchers.\(dir)" }
         return "MacLaunchers"
     }
+    private var shortcutKey: String {
+        if options.demo { return "DemoMacShortcuts" }
+        if let dir = options.dataDir { return "MacShortcuts.\(dir)" }
+        return "MacShortcuts"
+    }
+    private var screenshotKey: String {
+        if options.demo { return "DemoMacScreenshotSettings" }
+        if let dir = options.dataDir { return "MacScreenshotSettings.\(dir)" }
+        return "MacScreenshotSettings"
+    }
+    private var hotKeys: GlobalHotKeys?
+    private var captureOverlay: CaptureOverlayController?
+    private var isCapturing = false
     private var notifier: Notifier?
     private var networkWatcher: NetworkWatcher?
     private var signalSource: (any DispatchSourceSignal)?
@@ -37,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         handleTerminationSignal()
         statusItem = StatusItemController(delegate: self)
         restoreLaunchers()
+        restoreShortcutsAndScreenshotSettings()
         notifier = Notifier(delegate: self)
         model.onReady = { [weak self] store in self?.connect(store) }
         guard atLogin else {
@@ -117,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func showMain() {
         if let mainWindow {
             mainWindow.present()
+            model.navigation.composerFocus += 1
             return
         }
         let root = MainWindowRoot(model: model, actions: actions)
@@ -129,6 +144,214 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         mainWindow = host
         host.present()
+    }
+
+    @objc func toggleMain() {
+        if let mainWindow, mainWindow.window.isVisible, NSApp.isActive, mainWindow.window.isKeyWindow {
+            mainWindow.window.orderOut(nil)
+            if settingsWindow == nil {
+                NSApp.hide(nil)
+            }
+            return
+        }
+        showMain()
+    }
+
+    private func restoreShortcutsAndScreenshotSettings() {
+        if let data = UserDefaults.standard.data(forKey: shortcutKey),
+           let saved = try? PropertyListDecoder().decode(ShortcutPreferences.self, from: data),
+           let valid = try? saved.validated() {
+            model.shortcuts = valid
+        }
+        if let data = UserDefaults.standard.data(forKey: screenshotKey),
+           let saved = try? PropertyListDecoder().decode(ScreenshotSettings.self, from: data) {
+            model.screenshotSettings = saved
+        }
+        let manager = GlobalHotKeys { [weak self] action in
+            switch action {
+            case .toggleWindow:
+                self?.toggleMain()
+            case .captureScreenshot:
+                self?.captureScreenshot()
+            }
+        }
+        hotKeys = manager
+        model.shortcutErrors = manager.apply(model.shortcuts)
+    }
+
+    func updateShortcuts(_ edit: (inout ShortcutPreferences) -> Void) {
+        var next = model.shortcuts
+        edit(&next)
+        let errors = hotKeys?.apply(next) ?? [:]
+        model.shortcutErrors = errors
+        if errors.isEmpty {
+            model.shortcuts = next
+            if let data = try? PropertyListEncoder().encode(next) {
+                UserDefaults.standard.set(data, forKey: shortcutKey)
+            }
+        } else {
+            // Keep the previous valid shortcuts registered so a conflicting combo never disables working ones.
+            _ = hotKeys?.apply(model.shortcuts)
+        }
+    }
+
+    func setRecordingShortcut(_ recording: Bool) {
+        hotKeys?.setSuspended(recording)
+    }
+
+    func updateScreenshotSettings(_ edit: (inout ScreenshotSettings) -> Void) {
+        var next = model.screenshotSettings
+        edit(&next)
+        guard next != model.screenshotSettings else { return }
+        model.screenshotSettings = next
+        if let data = try? PropertyListEncoder().encode(next) {
+            UserDefaults.standard.set(data, forKey: screenshotKey)
+        }
+    }
+
+    @objc func captureScreenshot() {
+        guard !isCapturing, captureOverlay == nil else { return }
+        guard let store = model.store else {
+            showMain()
+            return
+        }
+        isCapturing = true
+        let settings = model.screenshotSettings
+        let devices = store.devices
+        let defaultConversation = store.timeline.conversation
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isCapturing = false }
+            do {
+                let captures = try await ScreenCaptureSession.captureAllDisplays()
+                let overlay = CaptureOverlayController(
+                    captures: captures,
+                    settings: settings,
+                    devices: devices,
+                    defaultConversation: defaultConversation,
+                    onSendImage: { [weak delegate = self] image, scale, cfg, conversation, cachedOCR in
+                        delegate?.sendCapturedScreenshot(image, backingScale: scale, settings: cfg, to: conversation, cachedOCR: cachedOCR)
+                    },
+                    onSendText: { [weak delegate = self] text, conversation in
+                        delegate?.sendRecognizedText(text, to: conversation)
+                    },
+                    onCopyImage: { [weak delegate = self] image, scale, cfg in
+                        delegate?.copyCapturedScreenshot(image, backingScale: scale, settings: cfg)
+                    },
+                    onCopyText: { [weak delegate = self] text in
+                        delegate?.actions.copy(text)
+                    },
+                    onSettingsChanged: { [weak delegate = self] updated in
+                        delegate?.updateScreenshotSettings { $0 = updated }
+                    },
+                    onDismiss: { [weak delegate = self] in
+                        delegate?.captureOverlay = nil
+                    }
+                )
+                self.captureOverlay = overlay
+                overlay.show()
+            } catch let error as ScreenCaptureError where error == .permissionDenied {
+                store.report(error.localizedDescription)
+                self.showMain()
+                ScreenCaptureSession.openScreenRecordingSettings()
+            } catch {
+                store.report(userMessage(for: error))
+                self.showMain()
+            }
+        }
+    }
+
+    private func sendCapturedScreenshot(
+        _ image: CGImage,
+        backingScale: CGFloat,
+        settings: ScreenshotSettings,
+        to conversation: Conversation,
+        cachedOCR: OCRResult?
+    ) {
+        guard let store = model.store else { return }
+        Task {
+            do {
+                let encoded = try await Task.detached {
+                    try ScreenshotEncoder.encode(image, backingScale: backingScale, settings: settings)
+                }.value
+                let name = ScreenshotEncoder.filename(extension: encoded.fileExtension)
+                let sent = try await store.sendData(named: name, encoded.data, to: conversation)
+                if let cachedOCR {
+                    try? await store.setImageOcr(sent.id, text: cachedOCR.text, markdown: cachedOCR.markdown)
+                } else if settings.autoOcrScreenshots {
+                    self.runBackgroundOCR(for: sent.id, cgImage: image, store: store)
+                }
+            } catch {
+                store.report(userMessage(for: error))
+            }
+        }
+    }
+
+    private func copyCapturedScreenshot(_ image: CGImage, backingScale: CGFloat, settings: ScreenshotSettings) {
+        Task {
+            do {
+                let encoded = try await Task.detached {
+                    try ScreenshotEncoder.encode(image, backingScale: backingScale, settings: settings)
+                }.value
+                NSPasteboard.general.clearContents()
+                let type: NSPasteboard.PasteboardType = settings.isLossless
+                    ? .png
+                    : NSPasteboard.PasteboardType("public.jpeg")
+                NSPasteboard.general.setData(encoded.data, forType: type)
+            } catch {
+                model.store?.report(userMessage(for: error))
+            }
+        }
+    }
+
+    func sendRecognizedText(_ text: String, to conversation: Conversation) {
+        guard let store = model.store else { return }
+        do {
+            try store.sendText(text, to: conversation)
+        } catch {
+            store.report(userMessage(for: error))
+        }
+    }
+
+    func recognizeImageMessage(_ message: Message) {
+        guard let store = model.store,
+              case .file(let file) = message.content,
+              file.image != nil,
+              case .yes(let path) = file.here
+        else { return }
+        let url = URL(filePath: path)
+        Task {
+            do {
+                let result = try await Task.detached {
+                    try await VisionRecognizer.recognize(fileAt: url)
+                }.value
+                guard let result else {
+                    store.report("No text was detected in \(file.name).")
+                    return
+                }
+                try await store.setImageOcr(message.id, text: result.text, markdown: result.markdown)
+            } catch {
+                store.report(userMessage(for: error))
+            }
+        }
+    }
+
+    func runBackgroundOCR(for messageID: String, cgImage: CGImage, store: SelfEchoStore) {
+        Task {
+            guard let result = try? await Task.detached(priority: .utility, operation: {
+                try await VisionRecognizer.recognize(cgImage: cgImage)
+            }).value else { return }
+            try? await store.setImageOcr(messageID, text: result.text, markdown: result.markdown)
+        }
+    }
+
+    func runBackgroundOCR(for messageID: String, data: Data, store: SelfEchoStore) {
+        Task {
+            guard let result = try? await Task.detached(priority: .utility, operation: {
+                try await VisionRecognizer.recognize(data: data)
+            }).value else { return }
+            try? await store.setImageOcr(messageID, text: result.text, markdown: result.markdown)
+        }
     }
 
     @objc func openSettings() {
@@ -232,9 +455,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func sendContents(to conversation: Conversation) {
         guard let store = model.store else { return }
         let contents = Pasteboard.read(.general)
+        let autoOCR = model.screenshotSettings.autoOcrPastedImages
         Task {
             do {
-                try await Pasteboard.send(contents, with: store, to: conversation)
+                if let sent = try await Pasteboard.send(contents, with: store, to: conversation),
+                   autoOCR, case .image(let data) = contents {
+                    self.runBackgroundOCR(for: sent.id, data: data, store: store)
+                }
             } catch {
                 actions.report(userMessage(for: error))
             }
@@ -295,6 +522,34 @@ final class MacActions {
     }
 
     func togglePause() { delegate?.togglePause() }
+
+    func captureScreenshot() { delegate?.captureScreenshot() }
+
+    func updateShortcuts(_ edit: (inout ShortcutPreferences) -> Void) {
+        delegate?.updateShortcuts(edit)
+    }
+
+    func setRecordingShortcut(_ recording: Bool) {
+        delegate?.setRecordingShortcut(recording)
+    }
+
+    func updateScreenshotSettings(_ edit: (inout ScreenshotSettings) -> Void) {
+        delegate?.updateScreenshotSettings(edit)
+    }
+
+    func recognizeText(_ message: Message) {
+        delegate?.recognizeImageMessage(message)
+    }
+
+    func sendText(_ text: String, to conversation: Conversation) {
+        delegate?.sendRecognizedText(text, to: conversation)
+    }
+
+    func autoRecognizePasted(_ messageID: String, data: Data) {
+        guard let delegate, delegate.model.screenshotSettings.autoOcrPastedImages,
+              let store = delegate.model.store else { return }
+        delegate.runBackgroundOCR(for: messageID, data: data, store: store)
+    }
 
     func setLauncher(_ location: MacLaunchers.Location, enabled: Bool) {
         delegate?.editLaunchers { $0.set(location, enabled: enabled) }

@@ -119,8 +119,17 @@ public struct MessageView: View {
             Button(action.title) {
                 perform(action, hash: file.hash, store: store, handlers: handlers, error: $error)
             }
-            if let text = file.image?.text {
+            if let markdown = file.image?.markdown, !markdown.isEmpty {
+                Button("Copy Markdown") { handlers.copy(markdown) }
+            }
+            if let text = file.image?.text, !text.isEmpty {
                 Button("Copy text") { handlers.copy(text) }
+            }
+            if (file.image?.text?.isEmpty == false) || (file.image?.markdown?.isEmpty == false) {
+                Button("Inspect text & Markdown") { handlers.inspectOcr(message) }
+            }
+            if file.image != nil, case .yes = file.here {
+                Button("Recognize text") { handlers.recognizeText(message) }
             }
         }
         Divider()
@@ -294,21 +303,39 @@ public struct ImageCard: View {
                 .accessibilityAddTraits(.isButton)
                 .accessibilityHint("Opens it large")
                 .accessibilityAction { handlers.open(message) }
-            if let text = file.image?.text, !text.isEmpty {
+            let ocrText = file.image?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let ocrMarkdown = file.image?.markdown?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !ocrText.isEmpty || !ocrMarkdown.isEmpty {
+                let summary = ocrText.isEmpty ? ocrMarkdown : ocrText
                 Divider()
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "textformat")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    Text(text.replacingOccurrences(of: "\n", with: " / "))
-                        .font(.callout)
-                        .lineLimit(2)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 8)
-                    Button("Copy text") { handlers.copy(text) }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "textformat")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        Text(summary.replacingOccurrences(of: "\n", with: " / "))
+                            .font(.callout)
+                            .lineLimit(2)
+                            .textSelection(.enabled)
+                    }
+                    HStack(spacing: 8) {
+                        if !ocrMarkdown.isEmpty {
+                            Button("Copy MD") { handlers.copy(ocrMarkdown) }
+                                .buttonStyle(.borderedProminent)
+                                .buttonBorderShape(.capsule)
+                                .controlSize(.small)
+                        }
+                        if !ocrText.isEmpty {
+                            Button("Copy text") { handlers.copy(ocrText) }
+                                .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
+                                .controlSize(.small)
+                        }
+                        Spacer(minLength: 4)
+                        Button("Inspect") { handlers.inspectOcr(message) }
+                            .buttonStyle(.borderless)
+                            .font(.callout)
+                    }
                 }
                 .padding(12)
             }

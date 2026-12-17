@@ -165,13 +165,15 @@ public final class SelfEchoStore {
     }
 
     /// Saves bytes that are not a file yet, such as a pasted image, and shares them.
-    public func sendData(named name: String, _ data: Data, to conversation: Conversation) async throws {
+    @discardableResult
+    public func sendData(named name: String, _ data: Data, to conversation: Conversation) async throws -> Message {
         let to = Self.recipient(of: conversation)
         let (message, number) = try await read { core in
             let preview = try ImagePreviewMaker.preview(ofData: data).map(FilePreview.image)
             return try core.sendData(name: name, bytes: data, preview: preview, to: to)
         }
         place(message, asOf: number)
+        return message
     }
 
     /// Sends what a message says again, to `conversation`. A file goes by its content.
@@ -197,6 +199,12 @@ public final class SelfEchoStore {
 
     public func setKept(_ message: Message, _ kept: Bool) throws {
         try core.setKept(message: message.id, kept: kept)
+    }
+
+    public func setImageOcr(_ messageId: String, text: String?, markdown: String?) async throws {
+        try await offMain { core in
+            try core.setImageOcr(message: messageId, text: text, markdown: markdown)
+        }
     }
 
     public func putBack(_ hash: String) throws {

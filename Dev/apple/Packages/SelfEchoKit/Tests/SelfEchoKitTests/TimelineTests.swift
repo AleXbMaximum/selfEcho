@@ -17,7 +17,7 @@ func message(
 func imageMessage(_ id: String, at minute: Int64) -> Message {
     let file = FileCard(
         hash: "h-\(id)", name: "\(id).jpg", size: 1000, kind: .image,
-        image: ImageInfo(width: 10, height: 10, preview: Data(), text: nil), video: nil,
+        image: ImageInfo(width: 10, height: 10, preview: Data(), text: nil, markdown: nil), video: nil,
         here: .waiting, holders: [], canGet: false
     )
     return Message(

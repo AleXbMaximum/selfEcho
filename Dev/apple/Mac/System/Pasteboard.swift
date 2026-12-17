@@ -33,16 +33,20 @@ enum Pasteboard {
         "Pasted image \(date.formatted(.iso8601.year().month().day())) at \(date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits)).replacingOccurrences(of: ":", with: ".")).png"
     }
 
-    static func send(_ contents: PasteboardContents, with store: SelfEchoStore, to conversation: Conversation) async throws {
+    @discardableResult
+    static func send(_ contents: PasteboardContents, with store: SelfEchoStore, to conversation: Conversation) async throws -> Message? {
         switch contents {
         case .files(let urls):
             try await store.sendFiles(urls, to: conversation)
+            return nil
         case .image(let data):
-            try await store.sendData(named: imageName(), data, to: conversation)
+            return try await store.sendData(named: imageName(), data, to: conversation)
         case .text(let text):
             try store.sendText(text, to: conversation)
+            return nil
         case .nothing:
             store.report("The clipboard is empty.")
+            return nil
         }
     }
 }
