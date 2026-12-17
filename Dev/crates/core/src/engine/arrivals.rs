@@ -182,6 +182,9 @@ impl Engine {
         if self.report(self.store.set_setting(key::LEFT, &true).map_err(failed)).is_none() {
             return;
         }
+        self.end_invitation("This code expired because this device was removed from the group.");
+        self.transfers.interrupt();
+        self.removals.notify_waiters();
         for link in self.state().links.values() {
             let _ = link.out.send(super::Out::Close);
         }

@@ -79,6 +79,7 @@ impl Engine {
                 self.connect(*id);
             } else {
                 self.tell(*id, Out::Dismiss);
+                self.removals.notify_waiters();
                 self.no_longer_waiting_for(*id)?;
             }
         }
@@ -101,12 +102,6 @@ impl Engine {
     }
 
     pub fn invite(self: &Arc<Self>) -> Result<Invitation> {
-        if self.has_left() {
-            return Err(SelfEchoError::Invalid(
-                "This device was removed from the group. Add it again from one of the others."
-                    .into(),
-            ));
-        }
         let Some(port) = self.state().online.as_ref().map(|o| o.port) else {
             return Err(SelfEchoError::Invalid("selfEcho is paused. Resume it first.".into()));
         };
@@ -119,7 +114,17 @@ impl Engine {
         let code = pairing::new_code().map_err(failed)?;
         static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let number = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.state().invitation = Some(Open { code: code.clone(), attempts: ATTEMPTS, number });
+        {
+            // A removal that races this call must either prevent the code or revoke it.
+            let mut state = self.state();
+            if self.has_left() {
+                return Err(SelfEchoError::Invalid(
+                    "This device was removed from the group. Add it again from one of the others."
+                        .into(),
+                ));
+            }
+            state.invitation = Some(Open { code: code.clone(), attempts: ATTEMPTS, number });
+        }
         self.announce_again();
         self.later(INVITATION, move |engine| {
             let ran_out =
@@ -137,15 +142,18 @@ impl Engine {
         })
     }
 
-    pub fn stop_inviting(&self) {
-        if self.state().invitation.take().is_some() {
+    pub fn stop_inviting(&self) -> bool {
+        let stopped = self.state().invitation.take().is_some();
+        if stopped {
             self.announce_again();
         }
+        stopped
     }
 
-    fn end_invitation(&self, reason: &str) {
-        self.stop_inviting();
-        self.events.send(Event::InvitationEnded { reason: reason.into() });
+    pub(super) fn end_invitation(&self, reason: &str) {
+        if self.stop_inviting() {
+            self.events.send(Event::InvitationEnded { reason: reason.into() });
+        }
     }
 
     /// Another device wants to join.
@@ -191,6 +199,10 @@ impl Engine {
 
     fn admit(self: &Arc<Self>, device: DeviceInfo) -> Result<()> {
         self.stop_inviting();
+        // Removal can arrive after the code was checked, while the peer sends its details.
+        if self.has_left() {
+            return Err(SelfEchoError::NotInviting);
+        }
         let id = device.id;
         self.add_myself()?;
         self.write(&Body::DeviceAdded(device))?;

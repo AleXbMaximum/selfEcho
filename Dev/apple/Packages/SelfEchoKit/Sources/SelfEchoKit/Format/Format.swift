@@ -77,6 +77,11 @@ public enum Format {
         return "Away since \(moment(seen, now: now))"
     }
 
+    /// Reinstalling on the same computer can leave two devices with the same name and IP.
+    public static func deviceDetails(_ device: Device) -> String {
+        "\(deviceStatus(device)) · \(deviceIP(device))\nDevice ID \(device.id.prefix(8))"
+    }
+
     /// What this device is doing for the group, as one phrase: "Receiving 2 files, 34 of 120 MB",
     /// "Sending 1 file, 3 of 9 MB", "3 messages waiting for delivery" or "Up to date". Several at
     /// once join with semicolons in that order, so the commas inside each part stay readable.

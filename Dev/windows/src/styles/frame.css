@@ -129,6 +129,18 @@
   background: transparent;
   text-align: left;
 }
+.peer-entry {
+  position: relative;
+}
+.peer-entry .entry {
+  padding-right: 40px;
+}
+.entry-more {
+  position: absolute;
+  right: var(--space-1);
+  top: 50%;
+  transform: translateY(-50%);
+}
 button.entry:hover {
   background: var(--surface-hover);
 }
@@ -195,6 +207,11 @@ button.entry:active {
   font-size: var(--text-caption);
   line-height: var(--line-caption);
   color: var(--text-secondary);
+}
+.device-details {
+  font-variant-numeric: tabular-nums;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .dot {

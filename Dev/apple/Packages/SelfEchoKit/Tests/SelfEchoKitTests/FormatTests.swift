@@ -18,6 +18,18 @@ struct FormatTests {
         }
     }
 
+    @Test func deviceDetailsDistinguishTwoInstallationsAtOneAddress() {
+        let cases: [(id: String, online: Bool, behind: UInt64, expected: String)] = [
+            ("abc01234", false, 2, "Away, 2 to catch up · Last IP 192.168.0.110\nDevice ID abc01234"),
+            ("def56789", true, 0, "Online · 192.168.0.110\nDevice ID def56789"),
+        ]
+        for item in cases {
+            let device = Device(id: String(repeating: item.id, count: 8), name: "PC", platform: .windows,
+                                isThis: false, online: item.online, ip: "192.168.0.110", behind: item.behind, lastSeenMs: nil)
+            #expect(Format.deviceDetails(device) == item.expected)
+        }
+    }
+
     @Test func activity() {
         let flow = { (files: UInt32, done: UInt64, total: UInt64) in Flow(files: files, doneBytes: done, totalBytes: total) }
         let idle = flow(0, 0, 0)

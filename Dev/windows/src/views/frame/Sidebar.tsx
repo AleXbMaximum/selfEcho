@@ -1,9 +1,11 @@
+import { useState } from "react";
 import type { Conversation, Device } from "../../bindings";
 import { conversationKey, everyone, sameConversation, withDevice } from "../../model/conversation";
-import { deviceIP, deviceStatus } from "../../model/format";
+import { deviceDetails, deviceIP, deviceStatus } from "../../model/format";
 import type { PageId } from "../../model/store";
 import { Icon, type IconName, PlatformIcon } from "../controls/Icon";
-import { InlineError } from "../controls/controls";
+import { InlineError, Menu } from "../controls/controls";
+import { RemoveDeviceDialog } from "../pairing/RemoveDeviceDialog";
 import { useAttempt, useStore } from "../useStore";
 
 /** Ctrl and a digit open the entries in order: Ctrl+1 is All, Ctrl+2 the first peer. */
@@ -49,6 +51,8 @@ function EntryLabel({ device, target = false }: { device: Device | null; target?
  */
 function Entry({ conversation, device, position }: { conversation: Conversation; device: Device | null; position: number }) {
   const store = useStore();
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const [removing, setRemoving] = useState(false);
   const open = store.page === "chat" && store.search.trim() === "" && sameConversation(store.conversation, conversation);
   const dragging = store.dragging !== null;
   const takes = dragging && store.takesDrop(conversation);
@@ -56,16 +60,48 @@ function Entry({ conversation, device, position }: { conversation: Conversation;
   const classes = ["entry", target ? "is-target" : "", dragging && !takes ? "refuses" : ""].filter(Boolean).join(" ");
   const shortcut = position < entryShortcuts ? ` (Ctrl+${position + 1})` : "";
   return (
-    <button
-      type="button"
-      className={classes}
-      data-conversation={conversationKey(conversation)}
-      aria-current={open ? "page" : undefined}
-      title={device ? `Messages with ${device.name} only${shortcut}` : `Everything, to and from every device${shortcut}`}
-      onClick={() => store.open(conversation)}
-    >
-      <EntryLabel device={device} target={target} />
-    </button>
+    <li className={device ? "peer-entry" : undefined} data-conversation={conversationKey(conversation)}>
+      <button
+        type="button"
+        className={classes}
+        aria-current={open ? "page" : undefined}
+        title={device ? `Messages with ${device.name} only${shortcut}` : `Everything, to and from every device${shortcut}`}
+        onClick={() => store.open(conversation)}
+        onContextMenu={(e) => {
+          if (!device) return;
+          e.preventDefault();
+          setMenuAt({ x: e.clientX, y: e.clientY });
+        }}
+      >
+        <EntryLabel device={device} target={target} />
+      </button>
+      {device && (
+        <button
+          type="button"
+          className="icon-button small entry-more"
+          aria-label={`Manage ${device.name}`}
+          aria-description={deviceDetails(device)}
+          title={`Manage ${device.name}\n${deviceDetails(device)}`}
+          aria-haspopup="menu"
+          aria-expanded={menuAt !== null}
+          onClick={(e) => {
+            const box = e.currentTarget.getBoundingClientRect();
+            setMenuAt({ x: box.left, y: box.bottom });
+          }}
+        >
+          <Icon name="more" />
+        </button>
+      )}
+      {device && menuAt && (
+        <Menu
+          at={menuAt}
+          label={device.name}
+          sections={[{ items: [{ label: "Remove device…", danger: true, run: () => setRemoving(true) }] }]}
+          onClose={() => setMenuAt(null)}
+        />
+      )}
+      {device && removing && <RemoveDeviceDialog device={device} onClose={() => setRemoving(false)} />}
+    </li>
   );
 }
 
@@ -94,9 +130,7 @@ export function Sidebar() {
   return (
     <nav className="sidebar" aria-label="Conversations">
       <ul className="entries">
-        <li>
-          <Entry conversation={everyone} device={null} position={0} />
-        </li>
+        <Entry conversation={everyone} device={null} position={0} />
       </ul>
       {store.devices.length > 0 && (
         <>
@@ -105,14 +139,12 @@ export function Sidebar() {
           </h2>
           <ul className="entries" aria-labelledby="devices-heading">
             {local && (
-              <li className="entry" data-this-device title={local.name}>
+              <li className="entry" data-this-device title={`${local.name}\n${deviceDetails(local)}`}>
                 <EntryLabel device={local} />
               </li>
             )}
             {others.map((device, index) => (
-              <li key={device.id}>
-                <Entry conversation={withDevice(device.id)} device={device} position={index + 1} />
-              </li>
+              <Entry key={device.id} conversation={withDevice(device.id)} device={device} position={index + 1} />
             ))}
           </ul>
         </>

@@ -507,22 +507,87 @@ fn a_file_changed_after_sending_is_never_passed_off_as_the_original() {
 }
 
 #[test]
+fn the_newest_member_can_remove_the_device_that_invited_everyone() {
+    let (mac, pc) = pair();
+    let phone = Device::new("Phone");
+    phone.join(&mac);
+    phone.until("it heard of the PC", || phone.core().devices().unwrap().len() == 3);
+    phone.core().found_at(&pc.id(), pc.address()).unwrap();
+    phone.until("it is connected to the PC", || phone.sees_online(&pc));
+
+    let (address, code) = mac.invite();
+    assert!(matches!(phone.core().remove_device(phone.id()), Err(SelfEchoError::Invalid(_))));
+    phone.core().remove_device(mac.id()).unwrap();
+    mac.until("it was removed", || mac.core().devices().unwrap().len() == 1);
+    pc.until("only the phone remains", || {
+        pc.core().devices().unwrap().len() == 2 && pc.sees_online(&phone)
+    });
+    pc.core().send_text("still together".into(), None).unwrap();
+    phone.until_texts(&["still together"]);
+    assert!(mac.texts().is_empty());
+    mac.until("the code is no longer shown", || {
+        mac.heard.0.lock().unwrap().iter().any(|e| matches!(e, Event::InvitationEnded { .. }))
+    });
+    assert!(matches!(mac.core().invite(), Err(SelfEchoError::Invalid(_))));
+
+    let laptop = Device::new("Laptop");
+    let refused = laptop.core().join_address(address, code);
+    assert_eq!(refused.unwrap_err(), SelfEchoError::NotInviting);
+}
+
+#[test]
+fn removing_an_old_installation_keeps_the_one_with_the_same_name_and_ip() {
+    let (mac, old) = pair();
+    old.core().pause();
+    mac.until("the old installation is away", || !mac.sees_online(&old));
+    let live = Device::new(old.name);
+    live.join(&mac);
+    live.until("it knows the old installation", || live.core().devices().unwrap().len() == 3);
+    mac.core().send_text("before".into(), None).unwrap();
+    live.until_texts(&["before"]);
+    mac.until("only the old installation is behind", || {
+        mac.messages()[0].waiting_for == [old.id()]
+    });
+    let devices = mac.core().devices().unwrap();
+    assert_eq!(devices.len(), 3);
+    assert_eq!(devices[1].name, devices[2].name);
+    assert_eq!(devices[1].ip, devices[2].ip);
+    let away = devices.iter().find(|d| !d.online).unwrap();
+    assert_eq!(away.id, old.id());
+    mac.core().remove_device(away.id.clone()).unwrap();
+
+    assert!(mac.messages()[0].waiting_for.is_empty());
+    assert_eq!(mac.core().activity().unwrap().undelivered, 0);
+    live.until("the old installation is gone", || live.core().devices().unwrap().len() == 2);
+    mac.core().send_text("after".into(), Some(live.id())).unwrap();
+    live.until_texts(&["before", "after"]);
+}
+
+#[test]
 fn a_removed_device_is_out_even_if_it_was_away() {
     let (mac, pc) = pair();
     mac.core().send_text("together".into(), None).unwrap();
     pc.until_texts(&["together"]);
+    let original = mac.own_file("shared.txt", b"already here");
+    mac.send_file(&original);
+    let received = pc.until_here("shared.txt");
     pc.core().pause();
     mac.until("the PC is away", || !mac.sees_online(&pc));
     mac.core().remove_device(pc.id()).unwrap();
     mac.core().send_text("private".into(), None).unwrap();
+    mac.send_file(&mac.own_file("later.txt", b"after removal"));
 
     pc.core().start().unwrap();
     pc.until("it learns that it was removed", || pc.core().devices().unwrap().len() == 1);
     assert_eq!(pc.texts(), ["together"], "nothing sent after the removal reaches it");
+    assert_eq!(fs::read(original).unwrap(), b"already here");
+    assert_eq!(fs::read(received).unwrap(), b"already here");
+    assert!(pc.find_file("later.txt").is_none());
     assert_eq!(mac.core().devices().unwrap().len(), 1);
 
     pc.join(&mac);
     pc.until_texts(&["together", "private"]);
+    assert_eq!(fs::read(pc.until_here("later.txt")).unwrap(), b"after removal");
 }
 
 #[test]

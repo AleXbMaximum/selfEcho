@@ -89,6 +89,8 @@ pub struct Engine {
     pace: Mutex<activity::Pace>,
     /// Cuts short the wait before the next attempt to reach a peer.
     hurry: tokio::sync::Notify,
+    /// File sockets outlive the control connection, so they need their own wakeup.
+    removals: tokio::sync::Notify,
     /// Held for a whole cleanup round, so that two never work on the same files.
     cleaning: Mutex<()>,
     /// Held while starting and pausing, so that neither sees the other half done.
@@ -189,6 +191,7 @@ impl Engine {
             serving: activity::Serving::default(),
             pace: Mutex::default(),
             hurry: tokio::sync::Notify::new(),
+            removals: tokio::sync::Notify::new(),
             cleaning: Mutex::new(()),
             switching: Mutex::new(()),
             store,

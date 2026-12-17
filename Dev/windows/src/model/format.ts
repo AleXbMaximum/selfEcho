@@ -170,6 +170,11 @@ export function deviceStatus(device: Device, now: number = Date.now(), calendar:
   return `Away since ${moment(device.lastSeenMs, now, calendar)}`;
 }
 
+/** Reinstalling on the same computer can leave two devices with the same name and IP. */
+export function deviceDetails(device: Device) {
+  return `${deviceStatus(device)} · ${deviceIP(device)}\nDevice ID ${device.id.slice(0, 8)}`;
+}
+
 /** `null` when every device has the message. */
 export function delivery(waitingFor: readonly string[], name: (id: string) => string | undefined) {
   if (waitingFor.length === 0) return null;

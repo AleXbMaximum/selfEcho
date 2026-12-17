@@ -42,12 +42,21 @@ struct PairingPane: View {
                                 .foregroundStyle(deviceColor(device.platform))
                                 .frame(width: 20)
                                 .accessibilityHidden(true)
-                            Text(device.name)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(device.name)
+                                Text(verbatim: Format.deviceDetails(device))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
                             Spacer()
-                            Button("Remove", role: .destructive) { removing = device }
-                                .buttonStyle(.borderless)
-                                .foregroundStyle(.red)
-                                .accessibilityLabel("Remove \(device.name)")
+                            Button("Remove", role: .destructive) {
+                                error = nil
+                                removing = device
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.red)
+                            .accessibilityLabel("Remove \(device.name)")
+                            .accessibilityHint(Format.deviceDetails(device))
                         }
                         .padding(.vertical, 4)
                         Divider()
@@ -62,15 +71,30 @@ struct PairingPane: View {
         .onChange(of: mode) { _, new in
             if new == .join { store.stopInviting() }
         }
-        .confirmationDialog(
-            "Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-            presenting: removing
+        .confirmDeviceRemoval($removing, from: store) { error = $0 }
+    }
+}
+
+extension View {
+    func confirmDeviceRemoval(
+        _ removing: Binding<Device?>, from store: SelfEchoStore, onError: @escaping (String) -> Void
+    ) -> some View {
+        let device = removing.wrappedValue
+        return confirmationDialog(
+            "Remove \(device?.name ?? "") from the group?",
+            isPresented: Binding(get: { removing.wrappedValue != nil }, set: { if !$0 { removing.wrappedValue = nil } }),
+            titleVisibility: .visible,
+            presenting: device
         ) { device in
-            Button("Remove \(device.name)", role: .destructive) {
-                attempt($error) { try store.removeDevice(device.id) }
+            Button("Remove", role: .destructive) {
+                do { try store.removeDevice(device.id) }
+                catch { onError(userMessage(for: error)) }
             }
         } message: { device in
-            Text("\(device.name) leaves the group on every device and gets no more messages. Messages it sent stay.")
+            Text("\(Format.deviceDetails(device))\n\nIt will stop syncing with the group. Existing messages and files will stay. You can pair it again with a new code.")
+        }
+        .onChange(of: store.otherDevices.map(\.id)) { _, ids in
+            if let device, !ids.contains(device.id) { removing.wrappedValue = nil }
         }
     }
 }

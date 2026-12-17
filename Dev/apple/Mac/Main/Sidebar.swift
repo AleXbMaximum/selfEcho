@@ -9,6 +9,7 @@ struct Sidebar: View {
     @Bindable var navigation: MainNavigation
     let actions: MacActions
     @State private var dropTarget: Conversation?
+    @State private var removing: Device?
 
     var body: some View {
         List(selection: selection) {
@@ -22,13 +23,33 @@ struct Sidebar: View {
                         if device.isThis {
                             DeviceRow(device: device).selectionDisabled()
                         } else {
-                            entry(.with(device: device.id)) { DeviceRow(device: device) }
+                            entry(.with(device: device.id)) {
+                                HStack(spacing: 0) {
+                                    DeviceRow(device: device)
+                                    Spacer(minLength: 4)
+                                    Menu {
+                                        removeButton(device)
+                                    } label: {
+                                        Image(systemName: "ellipsis")
+                                            .frame(width: 22, height: 22)
+                                            .contentShape(.rect)
+                                    }
+                                    .menuStyle(.borderlessButton)
+                                    .menuIndicator(.hidden)
+                                    .fixedSize()
+                                    .help("Manage \(device.name)\n\(Format.deviceDetails(device))")
+                                    .accessibilityLabel("Manage \(device.name)")
+                                    .accessibilityHint(Format.deviceDetails(device))
+                                }
+                            }
+                            .contextMenu { removeButton(device) }
                         }
                     }
                 }
             }
         }
         .listStyle(.sidebar)
+        .confirmDeviceRemoval($removing, from: store, onError: store.report)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 if store.isPaused {
@@ -58,6 +79,12 @@ struct Sidebar: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+        }
+    }
+
+    private func removeButton(_ device: Device) -> some View {
+        Button("Remove device…", systemImage: "minus.circle", role: .destructive) {
+            removing = device
         }
     }
 
@@ -208,7 +235,7 @@ struct DeviceRow: View {
         }
         .tint(deviceColor(device.platform))
         .padding(.vertical, 4)
-        .help("\(device.name)\n\(Format.deviceIP(device))")
+        .help("\(device.name)\n\(Format.deviceDetails(device))")
         .accessibilityElement(children: .combine)
     }
 

@@ -267,7 +267,7 @@ impl Engine {
     pub(super) fn start_transfers(self: &Arc<Self>) {
         loop {
             let online: HashSet<DeviceId> = self.state().links.keys().copied().collect();
-            if online.is_empty() {
+            if online.is_empty() || self.has_left() {
                 return;
             }
             let reachable = |want: &Want| {
@@ -366,6 +366,17 @@ impl Engine {
         Ok(())
     }
 
+    async fn until_removed(&self, peer: DeviceId) {
+        loop {
+            // Subscribe before checking so a removal between the check and the wait is observed.
+            let removed = self.removals.notified();
+            if !self.is_peer(peer) {
+                return;
+            }
+            removed.await;
+        }
+    }
+
     /// Tries each connected holder in turn.
     async fn fetch(
         &self,
@@ -410,7 +421,15 @@ impl Engine {
         let incoming = blocking(move || folder.receive(hash, size)).await?;
         let offset = incoming.offset();
         done.store(offset, Ordering::Relaxed);
-        match conn.ask(hash, offset).await? {
+        let removed = self.until_removed(peer);
+        tokio::pin!(removed);
+        let left = || Failure::Again("a device left the group".into());
+        let reply = tokio::select! {
+            biased;
+            () = &mut removed => return Err(left()),
+            reply = conn.ask(hash, offset) => reply?,
+        };
+        match reply {
             Reply::Sending { size } if size == want.size => {}
             Reply::Sending { .. } => {
                 return Err(Failure::Again("it has another size there".into()))
@@ -427,8 +446,10 @@ impl Engine {
         let mut shown = Instant::now();
         let ended = loop {
             let block = tokio::select! {
-                block = conn.read() => block,
+                biased;
+                () = &mut removed => break Err(left()),
                 _ = stopped.changed() => break Err(Failure::Again("it was stopped".into())),
+                block = conn.read() => block,
             };
             let block = match block {
                 Ok([]) => break Ok(()),
@@ -490,12 +511,14 @@ impl Engine {
             let sent = Arc::new(AtomicU64::new(offset.min(size)));
             let number = self.serving.start(sent.clone(), size);
             self.activity_changed();
-            let served = conn
-                .serve(source, offset, |more| {
+            let served = tokio::select! {
+                biased;
+                () = self.until_removed(peer) => Ok(()),
+                result = conn.serve(source, offset, |more| {
                     sent.store(offset + more, Ordering::Relaxed);
                     self.activity_changed();
-                })
-                .await;
+                }) => result,
+            };
             self.serving.stop(number);
             self.activity_changed();
             served

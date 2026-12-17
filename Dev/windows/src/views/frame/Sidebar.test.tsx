@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Device } from "../../bindings";
 import { demoHost } from "../../host/demo/demoHost";
-import { withDevice } from "../../model/conversation";
+import { everyone, withDevice } from "../../model/conversation";
 import { Store } from "../../model/store";
 import { StoreContext } from "../useStore";
 import { entryAt } from "./dropPlace";
@@ -25,11 +25,15 @@ async function sidebarWith(others: Device[]) {
   const store = new Store(await demoHost(new URLSearchParams("demo=alone")));
   store.devices = [local, ...others];
   const container = document.createElement("div");
+  document.body.append(container);
   const root = createRoot(container);
-  mounted.push(() => root.unmount());
+  mounted.push(() => {
+    root.unmount();
+    container.remove();
+  });
   flushSync(() => root.render(<StoreContext.Provider value={store}><Sidebar /></StoreContext.Provider>));
   const addresses = container.querySelectorAll(".entry-ip");
-  return { container, addresses };
+  return { store, container, addresses };
 }
 
 describe("the sidebar's addresses", () => {
@@ -51,6 +55,66 @@ describe("the sidebar's addresses", () => {
     expect(addresses[0]?.closest("button")).toBeNull();
     expect(container.querySelector("[data-this-device]")?.textContent).toContain("This device");
     expect(addresses[1]?.closest("button")?.title).toContain("Ctrl+2");
+  });
+});
+
+describe("removing a device", () => {
+  it("removes the chosen peer even when the name and IP match another device", async () => {
+    const live = { ...peer, id: "def56789".repeat(8), ip: "192.168.0.110" };
+    const away = { ...live, id: "abc01234".repeat(8), online: false, behind: 2 };
+    const { store, container, addresses } = await sidebarWith([live, away]);
+    const remove = vi.spyOn(store.host.commands, "removeDevice");
+    vi.spyOn(store.host.commands, "devices").mockResolvedValue([local, live]);
+    const menus = container.querySelectorAll<HTMLButtonElement>('[aria-haspopup="menu"]');
+    expect(menus).toHaveLength(2);
+    expect(menus[0]!.title).toContain("Device ID def56789");
+    expect(menus[1]!.title).toContain("Device ID abc01234");
+    const ask = () => {
+      const item = document.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+      expect(item.textContent).toBe("Remove device…");
+      flushSync(() => item.click());
+      return container.querySelector<HTMLDialogElement>("dialog")!;
+    };
+    flushSync(() => menus[0]!.click());
+    const first = ask();
+    expect(first.textContent).toContain(`Online · ${live.ip}\nDevice ID def56789`);
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    flushSync(() => first.querySelector<HTMLButtonElement>("[data-autofocus]")!.click());
+    expect(container.querySelector("dialog")).toBeNull();
+    expect(remove).not.toHaveBeenCalled();
+
+    store.open(withDevice(away.id));
+    flushSync(() => addresses[2]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+    const second = ask();
+    expect(second.textContent).toContain(`Away, 2 to catch up · Last IP ${away.ip}\nDevice ID abc01234`);
+    expect(remove).not.toHaveBeenCalled();
+    second.querySelector<HTMLButtonElement>(".danger-fill")!.click();
+    await vi.waitFor(() => expect(store.conversation).toEqual(everyone));
+    expect(remove).toHaveBeenCalledExactlyOnceWith(away.id);
+    expect(store.otherDevices).toEqual([live]);
+  });
+
+  it("dismisses the confirmation if another device has already removed this peer", async () => {
+    const { store, container } = await sidebarWith([peer]);
+    const remove = vi.spyOn(store.host.commands, "removeDevice");
+    flushSync(() => container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
+    flushSync(() => document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
+    expect(container.querySelector("dialog")).not.toBeNull();
+    vi.spyOn(store.host.commands, "devices").mockResolvedValue([local]);
+    await store.refreshDevices();
+    await vi.waitFor(() => expect(container.querySelector("dialog")).toBeNull());
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("keeps the device and reports a failed removal", async () => {
+    const { store, container } = await sidebarWith([peer]);
+    const failure = "Could not save the change.";
+    vi.spyOn(store.host.commands, "removeDevice").mockRejectedValueOnce(failure);
+    flushSync(() => container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
+    flushSync(() => document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
+    container.querySelector<HTMLButtonElement>("dialog .danger-fill")!.click();
+    await vi.waitFor(() => expect(store.problems[0]?.text).toBe(failure));
+    expect(store.otherDevices).toEqual([peer]);
   });
 });
 
