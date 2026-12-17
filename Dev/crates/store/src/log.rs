@@ -2,7 +2,7 @@
 
 use crate::{
     device_at,
-    fold::{fold, have_of, overridden_by},
+    fold::{drop_image_text, drop_image_text_of_holes, fold, have_of, overridden_by},
     messages::SHOWN,
     Result, Store, StoreError,
 };
@@ -41,13 +41,26 @@ impl Store {
     /// State is stamped above what it overrides, whatever `at` says. A device whose clock runs
     /// days ahead could otherwise not be removed until real time passed its entries.
     pub fn append(&self, me: DeviceId, at: Stamp, body: &Body) -> Result<RawEntry> {
+        let mut written = self.append_all(me, || at, |_| vec![body.clone()])?;
+        written.pop().ok_or_else(|| StoreError::Inconsistent("an entry was not written".into()))
+    }
+
+    /// Writes this device's next entries in one transaction, so that no peer ever gets one without
+    /// the others. `bodies` is given the id the first entry gets, which the later ones may name;
+    /// `at` is asked for a stamp for each, as `append` uses it.
+    pub fn append_all(
+        &self,
+        me: DeviceId,
+        at: impl FnMut() -> Stamp,
+        bodies: impl FnOnce(EntryId) -> Vec<Body>,
+    ) -> Result<Vec<RawEntry>> {
         let mut conn = self.lock();
         // What the user wrote survives a power failure, even before any peer has it.
         conn.execute_batch("PRAGMA synchronous = FULL")?;
         let first = self.first_number.load(Ordering::Acquire);
-        let entry = write_next(&mut conn, me, first, at, body);
+        let written = write_next(&mut conn, me, first, at, bodies);
         conn.execute_batch("PRAGMA synchronous = NORMAL")?;
-        entry
+        written
     }
 
     /// Stores a batch from a peer, all or nothing. Afterwards this device has the author's log up
@@ -70,6 +83,7 @@ impl Store {
             stored.push(entry.clone());
         }
         if batch.upto > have {
+            drop_image_text_of_holes(&tx, batch.author, have, batch.upto)?;
             set_have(&tx, batch.author, batch.upto)?;
         }
         tx.commit()?;
@@ -130,14 +144,11 @@ impl Store {
         Ok(Stamp(newest.unwrap_or(0)))
     }
 
-    /// Deletes messages stamped before `before`, with their image text and search rows, unless
-    /// they are kept. State entries stay for good, and `have` never changes. Returns the messages
-    /// deleted that `me` shows, oldest first; image text entries swept along with them are not
-    /// listed.
+    /// Deletes messages stamped before `before`, with their search rows, image text and Markdown,
+    /// unless they are kept. State entries stay for good, and `have` never changes. Returns the
+    /// messages deleted that `me` shows, oldest first.
     ///
-    /// Image text whose message is gone is deleted too, including text that reached this device
-    /// after its message expired. A message that has not arrived yet is not "gone": its sequence
-    /// number is beyond what this device has.
+    /// Image text that reaches this device after its message expired is dropped as it arrives.
     pub fn expire_messages(&self, me: DeviceId, before: Stamp) -> Result<Vec<EntryId>> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -160,9 +171,12 @@ impl Store {
         for (rowid, id, _) in &expired {
             tx.execute("DELETE FROM search WHERE rowid = ?1", [rowid])?;
             tx.execute("DELETE FROM messages WHERE id = ?1", [rowid])?;
-            delete_entry(&tx, *id)?;
+            tx.execute(
+                "DELETE FROM entries WHERE author = ?1 AND seq = ?2",
+                params![id.author.as_bytes(), id.seq],
+            )?;
+            drop_image_text(&tx, *id)?;
         }
-        sweep_image_text(&tx)?;
         tx.commit()?;
         Ok(expired.into_iter().filter(|(_, _, shown)| *shown).map(|(_, id, _)| id).collect())
     }
@@ -185,87 +199,27 @@ fn set_have(tx: &Transaction<'_>, author: DeviceId, upto: u64) -> Result<()> {
     Ok(())
 }
 
-fn delete_entry(tx: &Transaction<'_>, id: EntryId) -> Result<()> {
-    tx.execute(
-        "DELETE FROM entries WHERE author = ?1 AND seq = ?2",
-        params![id.author.as_bytes(), id.seq],
-    )?;
-    tx.execute(
-        "DELETE FROM image_text WHERE target_author = ?1 AND target_seq = ?2",
-        params![id.author.as_bytes(), id.seq],
-    )?;
-    tx.execute(
-        "DELETE FROM image_markdown WHERE target_author = ?1 AND target_seq = ?2",
-        params![id.author.as_bytes(), id.seq],
-    )?;
-    Ok(())
-}
-
-pub(crate) fn sweep_image_text(tx: &Transaction<'_>) -> Result<()> {
-    let candidates = {
-        let mut stmt = tx.prepare(
-            "SELECT author, seq, kind, body FROM entries WHERE kind IN ('image-text', 'image-markdown')",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                EntryId { author: device_at(row, 0)?, seq: row.get(1)? },
-                row.get::<_, String>(2)?,
-                row.get::<_, Vec<u8>>(3)?,
-            ))
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    for (id, kind, body) in candidates {
-        let target = match Body::decode(&kind, &body)? {
-            Some(Body::ImageText { target, .. } | Body::ImageMarkdown { target, .. }) => target,
-            _ => continue,
-        };
-        if !message_exists(tx, target)?
-            && (target.seq <= have_of(tx, target.author)?
-                || tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM recalls WHERE author=?1 AND seq=?2)",
-                    params![target.author.as_bytes(), target.seq],
-                    |row| row.get::<_, bool>(0),
-                )?)
-        {
-            delete_entry(tx, id)?;
-            tx.execute(
-                "DELETE FROM image_text WHERE target_author = ?1 AND target_seq = ?2",
-                params![target.author.as_bytes(), target.seq],
-            )?;
-            tx.execute(
-                "DELETE FROM image_markdown WHERE target_author = ?1 AND target_seq = ?2",
-                params![target.author.as_bytes(), target.seq],
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn message_exists(conn: &Connection, id: EntryId) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM messages WHERE author = ?1 AND seq = ?2)",
-        params![id.author.as_bytes(), id.seq],
-        |row| row.get(0),
-    )?)
-}
-
 fn write_next(
     conn: &mut Connection,
     me: DeviceId,
     first: u64,
-    at: Stamp,
-    body: &Body,
-) -> Result<RawEntry> {
+    mut at: impl FnMut() -> Stamp,
+    bodies: impl FnOnce(EntryId) -> Vec<Body>,
+) -> Result<Vec<RawEntry>> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let seq = (have_of(&tx, me)? + 1).max(first);
-    let at = overridden_by(&tx, body)?.map_or(at, |old| at.max(Stamp(old.0 + 1)));
-    let entry = RawEntry::new(EntryId { author: me, seq }, at, body);
-    insert(&tx, &entry)?;
-    fold(&tx, &entry, body)?;
-    set_have(&tx, me, seq)?;
+    let next = (have_of(&tx, me)? + 1).max(first);
+    let mut written = Vec::new();
+    for (seq, body) in (next..).zip(bodies(EntryId { author: me, seq: next })) {
+        let at = at();
+        let at = overridden_by(&tx, &body)?.map_or(at, |old| at.max(Stamp(old.0 + 1)));
+        let entry = RawEntry::new(EntryId { author: me, seq }, at, &body);
+        insert(&tx, &entry)?;
+        fold(&tx, &entry, &body)?;
+        set_have(&tx, me, seq)?;
+        written.push(entry);
+    }
     tx.commit()?;
-    Ok(entry)
+    Ok(written)
 }
 
 fn check_shape(batch: &Batch) -> Result<()> {

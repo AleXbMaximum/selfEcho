@@ -95,27 +95,25 @@ impl Engine {
         let message = self.store.message(self.me, id).map_err(failed)?;
         let message = message
             .ok_or_else(|| SelfEchoError::NotFound("That message is no longer here.".into()))?;
-        match message.content {
-            Content::Text(text) => self.share(&text_body(to, text)),
-            Content::File { file, text, markdown } => {
-                let is_image = file.image.is_some();
-                let entry = self.write(&file_body(to, file))?;
-                if is_image {
-                    if let Some(text) = text {
-                        self.write(&Body::ImageText { target: entry.id, text })?;
-                    }
-                    if let Some(markdown) = markdown {
-                        self.write(&Body::ImageMarkdown { target: entry.id, markdown })?;
-                    }
-                }
-                let sent = self
-                    .views([entry.id])?
-                    .pop()
-                    .ok_or_else(|| failed("the message just sent could not be read back"))?;
-                self.events.send(Event::Added { messages: vec![sent.clone()] });
-                Ok(sent)
+        let (file, text, markdown) = match message.content {
+            Content::Text(text) => return self.share(&text_body(to, text)),
+            Content::File { file, text, markdown } if file.image.is_some() => {
+                (file, normalize_ocr(text.as_deref())?, normalize_ocr(markdown.as_deref())?)
             }
-        }
+            Content::File { file, .. } => (file, None, None),
+        };
+        let written = self.write_all(|target| {
+            let mut bodies = vec![file_body(to, file)];
+            bodies.extend(text.map(|text| Body::ImageText { target, text }));
+            bodies.extend(markdown.map(|markdown| Body::ImageMarkdown { target, markdown }));
+            bodies
+        })?;
+        let sent = self
+            .views(written.first().map(|entry| entry.id))?
+            .pop()
+            .ok_or_else(|| failed("the message just sent could not be read back"))?;
+        self.events.send(Event::Added { messages: vec![sent.clone()] });
+        Ok(sent)
     }
 
     /// The device a direct message may go to: a member other than this one.
@@ -192,7 +190,7 @@ impl Engine {
         Ok(message)
     }
 
-    pub fn recall(&self, target: EntryId) -> Result<()> {
+    pub fn recall(self: &Arc<Self>, target: EntryId) -> Result<()> {
         if self.store.message(self.me, target).map_err(failed)?.is_none() {
             return Err(SelfEchoError::NotFound("That message is no longer here.".into()));
         }
@@ -218,26 +216,30 @@ impl Engine {
         let Some(existing) = self.store.message(self.me, message).map_err(failed)? else {
             return Err(SelfEchoError::NotFound("That message is no longer here.".into()));
         };
-        let is_image = matches!(
-            existing.content,
-            Content::File { file: SharedFile { image: Some(_), .. }, .. }
-        );
-        if !is_image {
+        let Content::File {
+            file: SharedFile { image: Some(_), .. },
+            text: stored,
+            markdown: stored_markdown,
+        } = existing.content
+        else {
             return Err(SelfEchoError::Invalid(
                 "Only image messages can store recognized text.".into(),
             ));
-        }
+        };
         let text = normalize_ocr(text)?;
         let markdown = normalize_ocr(markdown)?;
         if text.is_none() && markdown.is_none() {
             return Err(SelfEchoError::Invalid("There is no recognized text to save.".into()));
         }
-        if let Some(text) = text {
-            self.write(&Body::ImageText { target: message, text })?;
+        let text = text.filter(|text| stored.as_ref() != Some(text));
+        let markdown = markdown.filter(|markdown| stored_markdown.as_ref() != Some(markdown));
+        let mut bodies = Vec::new();
+        bodies.extend(text.map(|text| Body::ImageText { target: message, text }));
+        bodies.extend(markdown.map(|markdown| Body::ImageMarkdown { target: message, markdown }));
+        if bodies.is_empty() {
+            return Ok(());
         }
-        if let Some(markdown) = markdown {
-            self.write(&Body::ImageMarkdown { target: message, markdown })?;
-        }
+        self.write_all(|_| bodies)?;
         self.changed([message])
     }
 
@@ -258,7 +260,7 @@ impl Engine {
             .collect()
     }
 
-    pub fn put_back(self: &Arc<Self>, hash: FileHash) -> Result<()> {
+    pub fn put_back(&self, hash: FileHash) -> Result<()> {
         // Cleanup could otherwise delete it for good while it is being put back.
         let _round = self.cleaning_lock();
         let gone = || SelfEchoError::NotFound("That file was already deleted for good.".into());

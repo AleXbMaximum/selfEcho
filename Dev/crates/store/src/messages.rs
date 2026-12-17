@@ -210,6 +210,25 @@ impl Store {
         )
     }
 
+    /// Whether a message this device shows carries this content.
+    pub fn has_shown_message_with(&self, me: DeviceId, hash: FileHash) -> Result<bool> {
+        Ok(self.lock().query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM messages m WHERE m.file_hash = ?2 AND {SHOWN})"),
+            params![me.as_bytes(), hash.as_bytes()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether any stored message carries this content, also one between two other devices: while
+    /// one does, they may fetch it from here.
+    pub fn has_message_with(&self, hash: FileHash) -> Result<bool> {
+        Ok(self.lock().query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE file_hash = ?1)",
+            [hash.as_bytes()],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Messages whose text, file name or image text contains every word of `query`, newest first.
     /// Finds Chinese and any other substring, down to a single character. Words are separated by
     /// whitespace; ASCII letters match in either case; a query without words finds nothing.

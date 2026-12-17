@@ -4,7 +4,7 @@ use super::{failed, key, view::chunks, Engine, Result};
 use crate::api::Event;
 use selfecho_model::{
     clock::{now_ms, MAX_AHEAD_MS},
-    entry::{shown_to, Body, Have, RawEntry},
+    entry::{Body, Have, RawEntry},
     id::{DeviceId, FileHash},
 };
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
@@ -18,6 +18,7 @@ impl Engine {
             return Ok(());
         }
         let mut added = Vec::new();
+        let mut files = BTreeSet::new();
         let mut recalled = Vec::new();
         let mut touched = BTreeSet::new();
         let (mut devices, mut retention) = (Vec::new(), false);
@@ -29,19 +30,9 @@ impl Engine {
                 // between two others.
                 Some(Body::Text(_) | Body::DirectText { .. }) => added.push(entry.id),
                 Some(Body::Recall(id)) => recalled.push(id.to_string()),
-                Some(Body::File(file)) => {
+                Some(Body::File(file) | Body::DirectFile { file, .. }) => {
                     added.push(entry.id);
-                    if self.store.message(self.me, entry.id).map_err(failed)?.is_some() {
-                        self.want_if_automatic(&file, entry.at)?;
-                    }
-                }
-                Some(Body::DirectFile { to, file }) => {
-                    added.push(entry.id);
-                    if shown_to(entry.id.author, Some(to), self.me)
-                        && self.store.message(self.me, entry.id).map_err(failed)?.is_some()
-                    {
-                        self.want_if_automatic(&file, entry.at)?;
-                    }
+                    files.insert(file.hash);
                 }
                 Some(
                     Body::ImageText { target, .. }
@@ -62,6 +53,10 @@ impl Engine {
         }
         self.log_grew();
 
+        // Whether this device shows the message, and still wants its file, is the store's.
+        for hash in files {
+            self.save_automatically(Some(hash))?;
+        }
         // An added message may already be kept: what is shown is read back, not assembled.
         let added = self.views(added)?;
         for messages in chunks(added) {

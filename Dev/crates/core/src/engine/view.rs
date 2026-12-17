@@ -97,6 +97,12 @@ impl Engine {
         self.show(self.store.search(self.me, words, limit.clamp(1, 500)).map_err(failed)?)
     }
 
+    pub fn message(&self, id: EntryId) -> Result<Message> {
+        self.views([id])?
+            .pop()
+            .ok_or_else(|| SelfEchoError::NotFound("That message is no longer here.".into()))
+    }
+
     pub fn preview(&self, id: EntryId) -> Result<Vec<u8>> {
         let Some(message) = self.store.message(self.me, id).map_err(failed)? else {
             return Err(SelfEchoError::NotFound("That message is no longer here.".into()));

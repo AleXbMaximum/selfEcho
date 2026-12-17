@@ -7,8 +7,8 @@ use super::{failed, key, preferences::FileSettings, Engine, Result};
 use crate::api::{Event, SelfEchoError};
 use selfecho_folder::{incoming::Incoming, Folder, FolderError, Saved};
 use selfecho_model::{
-    clock::{now_ms, Stamp},
-    entry::{Platform, SharedFile},
+    clock::now_ms,
+    entry::Platform,
     id::{DeviceId, FileHash},
 };
 use selfecho_net::{
@@ -49,15 +49,8 @@ pub struct Want {
 }
 
 impl Want {
-    pub fn of(file: &SharedFile) -> Self {
-        Self {
-            hash: file.hash,
-            name: file.name.clone(),
-            size: file.size,
-            asked: false,
-            failures: 0,
-            retry_at: None,
-        }
+    pub fn new(hash: FileHash, name: String, size: u64) -> Self {
+        Self { hash, name, size, asked: false, failures: 0, retry_at: None }
     }
 
     pub fn asked(self) -> Self {
@@ -179,43 +172,32 @@ impl From<FolderError> for Failure {
 }
 
 impl Engine {
-    pub(super) fn want_if_automatic(&self, file: &SharedFile, sent: Stamp) -> Result<()> {
+    /// Brings here what automatic saving wants, as the store decides it. `only` narrows it to one
+    /// content, as a message carrying it arrives.
+    pub(super) fn save_automatically(&self, only: Option<FileHash>) -> Result<()> {
         let settings = self.file_settings()?;
-        if sent.ms() >= oldest_to_fetch(&settings) {
-            self.want_if_allowed(Want::of(file), &settings)?;
+        if !settings.save_files {
+            return Ok(());
         }
-        Ok(())
-    }
-
-    fn want_if_allowed(&self, want: Want, settings: &FileSettings) -> Result<()> {
-        if settings.save_files
-            && settings.save_limit.is_none_or(|limit| want.size <= limit)
-            && !self.hashes(key::STOPPED)?.contains(&want.hash)
-        {
-            // A new send of recalled content follows the normal verified download path.
-            let local = self.store.local_file(want.hash).map_err(failed)?;
-            if local.is_none()
-                || (local.is_some_and(|file| file.state != FileState::Here)
-                    && self.store.was_recalled(self.me, want.hash).map_err(failed)?)
+        let stopped = self.hashes(key::STOPPED)?;
+        let unsaved =
+            self.store.unsaved(self.me, oldest_to_fetch(&settings), only).map_err(failed)?;
+        // Oldest first: the queue is served from its end.
+        for file in unsaved.into_iter().rev() {
+            if settings.save_limit.is_some_and(|limit| file.size > limit)
+                || stopped.contains(&file.hash)
             {
-                self.transfers.want(want);
+                continue;
             }
+            self.transfers.want(Want::new(file.hash, file.name, file.size));
         }
         Ok(())
     }
 
     /// After a start, or a change of settings.
-    pub(super) fn queue_missing_files(&self) -> Result<()> {
+    pub(super) fn queue_missing_files(self: &Arc<Self>) -> Result<()> {
         self.transfers.keep_only_asked();
-        let settings = self.file_settings()?;
-        let missing =
-            self.store.never_received(self.me, oldest_to_fetch(&settings)).map_err(failed)?;
-        // Oldest first: the queue is served from its end.
-        for (hash, _) in missing.into_iter().rev() {
-            if let Some(want) = self.want_for(hash)? {
-                self.want_if_allowed(want, &settings)?;
-            }
-        }
+        self.save_automatically(None)?;
         for hash in self.hashes(key::ASKED)? {
             if let Some(want) = self.want_for(hash)? {
                 self.transfers.want(want.asked());
@@ -233,7 +215,7 @@ impl Engine {
     }
 
     fn want_for(&self, hash: FileHash) -> Result<Option<Want>> {
-        Ok(self.shared_file(hash)?.map(|file| Want::of(&file)))
+        Ok(self.shared_file(hash)?.map(|file| Want::new(file.hash, file.name, file.size)))
     }
 
     pub fn get_file(self: &Arc<Self>, hash: FileHash) -> Result<()> {
@@ -339,7 +321,7 @@ impl Engine {
         };
         match result {
             Err(_) if was_stopped => {
-                if self.report(self.store.has_message_with(self.me, hash).map_err(failed))
+                if self.report(self.store.has_shown_message_with(self.me, hash).map_err(failed))
                     == Some(false)
                 {
                     self.report(folder.discard_partial(hash).map_err(failed));
@@ -358,7 +340,7 @@ impl Engine {
                 let wait = Duration::from_secs(1 << want.failures.min(5));
                 want.retry_at = Some(Instant::now() + wait);
                 let mut queue = self.transfers.queue();
-                if self.report(self.store.has_message_with(self.me, hash).map_err(failed))
+                if self.report(self.store.has_shown_message_with(self.me, hash).map_err(failed))
                     == Some(true)
                 {
                     queue.waiting.push(want);
@@ -552,10 +534,16 @@ impl Engine {
     /// The user moved, changed or deleted a file that was here.
     pub(super) fn file_is_gone(&self, hash: FileHash) -> Result<()> {
         if self.store.change_file_state(hash, &FileState::Here, &FileState::Gone).map_err(failed)? {
-            self.files_changed(&[], &[hash]);
-            self.files_look_different(&[hash])?;
-            self.events.send(Event::Totals);
+            self.no_longer_here(hash)?;
         }
+        Ok(())
+    }
+
+    /// Tells the other devices, the cards and the totals that the file is not here any more.
+    pub(super) fn no_longer_here(&self, hash: FileHash) -> Result<()> {
+        self.files_changed(&[], &[hash]);
+        self.files_look_different(&[hash])?;
+        self.events.send(Event::Totals);
         Ok(())
     }
 }

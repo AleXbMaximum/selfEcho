@@ -129,8 +129,9 @@ pub fn shown_to(author: DeviceId, to: Option<DeviceId>, device: DeviceId) -> boo
 
 /// What an entry says.
 ///
-/// `Text`, `File` and their direct forms are messages, which expire. The rest is state: the store
-/// folds it into tables as it arrives, the newest stamp wins, and it never expires.
+/// `Text`, `File` and their direct forms are messages, which expire. A `Recall` takes a message,
+/// and everything that names it, out of the log for good. The rest is state: the store folds it
+/// into tables as it arrives, the newest stamp wins, and it goes only with the message it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
     Text(String),
@@ -378,7 +379,7 @@ mod tests {
 
     /// Bodies as the first version wrote them, which devices hold and keep sending.
     #[test]
-    fn bodies_written_by_the_first_version_read_and_write_the_same() {
+    fn bodies_already_written_read_and_write_the_same() {
         let device = DeviceId([7; 32]);
         let target = EntryId { author: device, seq: 3 };
         let hex = |text: &str| -> Vec<u8> {
@@ -425,6 +426,16 @@ mod tests {
                 "82a674617267657482a6617574686f72c42007070707070707070707070707070707070707070707\
                  07070707070707070707a373657103a576616c7565c3",
                 Body::Keep { target, keep: true },
+            ),
+            (
+                "82a674617267657482a6617574686f72c42007070707070707070707070707070707070707070707\
+                 07070707070707070707a373657103a576616c7565ac2320446570746820286d6d29",
+                Body::ImageMarkdown { target, markdown: "# Depth (mm)".into() },
+            ),
+            (
+                "82a6617574686f72c420070707070707070707070707070707070707070707070707070707070707\
+                 0707a373657103",
+                Body::Recall(target),
             ),
             (
                 "83a26964c4200707070707070707070707070707070707070707070707070707070707070707a46e\

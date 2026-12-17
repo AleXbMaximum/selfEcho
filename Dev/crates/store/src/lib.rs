@@ -1,15 +1,16 @@
 //! Everything selfEcho remembers, in one SQLite database that only this process opens.
 //!
-//! The log (`entries`) is the source of truth. Devices, kept marks, image text, settings shared by
-//! the group and the search index are folded out of it in the transaction that stores an entry, so
-//! they can never disagree with it. What belongs to this device alone (its key, where its files
-//! are, its own settings, what peers have) sits beside the log and is never sent.
+//! The log (`entries`) is the source of truth. Devices, kept marks, image text, recalls, settings
+//! shared by the group and the search index are folded out of it in the transaction that stores an
+//! entry, so they can never disagree with it. What belongs to this device alone (its key, where its
+//! files are, its own settings, what peers have) sits beside the log and is never sent.
 
 pub mod files;
 mod fold;
 pub mod log;
 pub mod messages;
 pub mod peers;
+mod recalls;
 mod schema;
 
 use rusqlite::{types::Type, Connection, OptionalExtension, Row};
@@ -52,24 +53,33 @@ pub struct Store {
     db: Mutex<Connection>,
     /// See [`Store::number_from`].
     first_number: AtomicU64,
+    replaced_older: Option<i64>,
 }
 
 impl Store {
-    /// Opens or creates the database. The file is readable by its owner only: it holds the
-    /// device's private key.
+    /// Opens or creates the database. One that a later build wrote is refused, and one that an
+    /// earlier build wrote is replaced with an empty one: there is no upgrade path while selfEcho
+    /// is experimental. The file is readable by its owner only: it holds the device's private key.
     pub fn open(path: &Path) -> Result<Self> {
-        restrict_to_owner(path)?;
-        let mut conn = Connection::open(path)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        // journal_mode answers with a row, which execute_batch discards. NORMAL can lose the last
-        // moments in a power failure, which peers send again; `append` asks for more. Without
-        // fullfsync, Apple systems leave synced data in the drive's own cache.
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA fullfsync = ON;
-             PRAGMA foreign_keys = ON;",
-        )?;
-        schema::migrate(&mut conn)?;
-        Ok(Self { db: Mutex::new(conn), first_number: AtomicU64::new(1) })
+        let mut conn = connect(path)?;
+        let mut replaced_older = None;
+        match schema::version(&conn)? {
+            found if found > schema::VERSION => return Err(StoreError::TooNew { found }),
+            found if found > 0 && found < schema::VERSION => {
+                drop(conn);
+                delete_database(path)?;
+                conn = connect(path)?;
+                replaced_older = Some(found);
+            }
+            _ => {}
+        }
+        schema::create_if_new(&mut conn)?;
+        Ok(Self { db: Mutex::new(conn), first_number: AtomicU64::new(1), replaced_older })
+    }
+
+    /// The version of the database that opening replaced, with the device's key and pairing.
+    pub fn replaced_older(&self) -> Option<i64> {
+        self.replaced_older
     }
 
     /// A value of this device alone. `None` when it was never set.
@@ -102,6 +112,34 @@ impl Store {
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().expect("a thread panicked while using the database")
     }
+}
+
+fn connect(path: &Path) -> Result<Connection> {
+    restrict_to_owner(path)?;
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    // journal_mode answers with a row, which execute_batch discards. NORMAL can lose the last
+    // moments in a power failure, which peers send again; `append` asks for more. Without
+    // fullfsync, Apple systems leave synced data in the drive's own cache.
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA fullfsync = ON;
+         PRAGMA foreign_keys = ON;",
+    )?;
+    Ok(conn)
+}
+
+/// The database and SQLite's files beside it, which would otherwise be read into the new one.
+fn delete_database(path: &Path) -> Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 
 /// Creates the file with mode 0600 before SQLite sees it; SQLite gives `-wal` and `-shm` the mode

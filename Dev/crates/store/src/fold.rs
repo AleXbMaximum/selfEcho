@@ -4,8 +4,8 @@
 //! alone: state keeps the entry with the greatest (stamp, author, seq), and a message may arrive
 //! after the state that refers to it.
 
-use crate::Result;
-use rusqlite::{params, OptionalExtension, Transaction};
+use crate::{recalls, Result};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use selfecho_model::{
     clock::Stamp,
     entry::{Body, DeviceInfo, FileKind, Platform, RawEntry, SharedFile},
@@ -32,26 +32,14 @@ pub(crate) fn kind_text(kind: FileKind) -> &'static str {
 
 pub(crate) fn fold(tx: &Transaction<'_>, entry: &RawEntry, body: &Body) -> Result<()> {
     let (author, seq, at) = (entry.id.author.as_bytes(), entry.id.seq, entry.at.0);
-    // A recall written by a different device can reach us before the message itself.
-    let target = match body {
-        Body::ImageText { target, .. }
-        | Body::ImageMarkdown { target, .. }
-        | Body::Keep { target, .. } => Some(*target),
-        _ if body.is_message() => Some(entry.id),
-        _ => None,
-    };
-    if let Some(id) = target {
-        if tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM recalls WHERE author=?1 AND seq=?2)",
-            params![id.author.as_bytes(), id.seq],
-            |row| row.get::<_, bool>(0),
-        )? {
+    if let Some(subject) = subject(entry.id, body) {
+        if arrives_too_late(tx, subject, body)? {
             tx.execute("DELETE FROM entries WHERE author=?1 AND seq=?2", params![author, seq])?;
             return Ok(());
         }
     }
     match body {
-        Body::Recall(target) => recall(tx, *target)?,
+        Body::Recall(target) => recalls::withdraw(tx, *target)?,
         Body::Text(text) => insert_text(tx, entry, None, text)?,
         Body::DirectText { to, text } => insert_text(tx, entry, Some(*to), text)?,
         Body::File(file) => insert_file(tx, entry, None, file)?,
@@ -67,6 +55,7 @@ pub(crate) fn fold(tx: &Transaction<'_>, entry: &RawEntry, body: &Body) -> Resul
                      > (image_text.stamp, image_text.from_author, image_text.from_seq)",
                 params![target.author.as_bytes(), target.seq, text, at, author, seq],
             )?;
+            note_target(tx, entry, *target)?;
             reindex(tx, *target)?;
         }
         Body::ImageMarkdown { target, markdown } => {
@@ -80,6 +69,7 @@ pub(crate) fn fold(tx: &Transaction<'_>, entry: &RawEntry, body: &Body) -> Resul
                      > (image_markdown.stamp, image_markdown.from_author, image_markdown.from_seq)",
                 params![target.author.as_bytes(), target.seq, markdown, at, author, seq],
             )?;
+            note_target(tx, entry, *target)?;
         }
         Body::Keep { target, keep } => {
             tx.execute(
@@ -92,6 +82,7 @@ pub(crate) fn fold(tx: &Transaction<'_>, entry: &RawEntry, body: &Body) -> Resul
                      > (keeps.stamp, keeps.from_author, keeps.from_seq)",
                 params![target.author.as_bytes(), target.seq, keep, at, author, seq],
             )?;
+            note_target(tx, entry, *target)?;
         }
         Body::DeviceAdded(DeviceInfo { id, name, platform }) => {
             tx.execute(
@@ -146,33 +137,113 @@ pub(crate) fn fold(tx: &Transaction<'_>, entry: &RawEntry, body: &Body) -> Resul
     Ok(())
 }
 
-fn recall(tx: &Transaction<'_>, id: EntryId) -> Result<()> {
-    let key = params![id.author.as_bytes(), id.seq];
-    // Only a locally known message can supply a file hash. Never accept a deletion path or
-    // hash from the sender of the recall. A crash must leave the file cleanup retryable.
-    tx.execute(
-        "INSERT OR IGNORE INTO recalls (author, seq, file_hash, to_device, pending)
-         SELECT author, seq, file_hash, to_device, file_hash IS NOT NULL
-         FROM messages WHERE author=?1 AND seq=?2",
-        key,
-    )?;
-    tx.execute("INSERT OR IGNORE INTO recalls (author, seq) VALUES (?1, ?2)", key)?;
-    tx.execute(
-        "DELETE FROM search WHERE rowid IN (SELECT id FROM messages WHERE author=?1 AND seq=?2)",
-        key,
-    )?;
-    if tx.execute("DELETE FROM messages WHERE author=?1 AND seq=?2", key)? != 0 {
-        tx.execute("DELETE FROM entries WHERE author=?1 AND seq=?2", key)?;
+/// The message an entry is, or the one it names.
+fn subject(id: EntryId, body: &Body) -> Option<EntryId> {
+    match body {
+        Body::ImageText { target, .. }
+        | Body::ImageMarkdown { target, .. }
+        | Body::Keep { target, .. } => Some(*target),
+        _ if body.is_message() => Some(id),
+        _ => None,
     }
-    tx.execute("DELETE FROM keeps WHERE target_author=?1 AND target_seq=?2", key)?;
-    let text_deleted =
-        tx.execute("DELETE FROM image_text WHERE target_author=?1 AND target_seq=?2", key)?;
-    let markdown_deleted =
-        tx.execute("DELETE FROM image_markdown WHERE target_author=?1 AND target_seq=?2", key)?;
-    if text_deleted != 0 || markdown_deleted != 0 {
-        crate::log::sweep_image_text(tx)?;
+}
+
+/// A recall written by another device can arrive before the message it withdraws, and image text
+/// can arrive after its message expired. Either way the entry is not kept, so the log ends the
+/// same in every arrival order.
+fn arrives_too_late(tx: &Transaction<'_>, subject: EntryId, body: &Body) -> Result<bool> {
+    if recalls::is_recalled(tx, subject)? {
+        return Ok(true);
+    }
+    let image_text = matches!(body, Body::ImageText { .. } | Body::ImageMarkdown { .. });
+    Ok(image_text && !message_exists(tx, subject)? && subject.seq <= have_of(tx, subject.author)?)
+}
+
+fn note_target(tx: &Transaction<'_>, entry: &RawEntry, target: EntryId) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO entry_targets (target_author, target_seq, author, seq, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            target.author.as_bytes(),
+            target.seq,
+            entry.id.author.as_bytes(),
+            entry.id.seq,
+            entry.kind
+        ],
+    )?;
+    Ok(())
+}
+
+/// Deletes the image text and Markdown of a message that is gone: the entries and their state.
+pub(crate) fn drop_image_text(tx: &Transaction<'_>, target: EntryId) -> Result<()> {
+    delete_naming(tx, target, "kind IN ('image-text', 'image-markdown')")?;
+    let key = params![target.author.as_bytes(), target.seq];
+    tx.execute("DELETE FROM image_text WHERE target_author = ?1 AND target_seq = ?2", key)?;
+    tx.execute("DELETE FROM image_markdown WHERE target_author = ?1 AND target_seq = ?2", key)?;
+    Ok(())
+}
+
+/// Deletes the keep marks of a recalled message: the entries and their state.
+pub(crate) fn drop_keep_marks(tx: &Transaction<'_>, target: EntryId) -> Result<()> {
+    delete_naming(tx, target, "kind = 'keep'")?;
+    tx.execute(
+        "DELETE FROM keeps WHERE target_author = ?1 AND target_seq = ?2",
+        params![target.author.as_bytes(), target.seq],
+    )?;
+    Ok(())
+}
+
+/// `kinds` is a fixed condition on `entry_targets.kind`, never input.
+fn delete_naming(tx: &Transaction<'_>, target: EntryId, kinds: &str) -> Result<()> {
+    let key = params![target.author.as_bytes(), target.seq];
+    tx.execute(
+        &format!(
+            "DELETE FROM entries WHERE (author, seq) IN (
+                 SELECT author, seq FROM entry_targets
+                 WHERE target_author = ?1 AND target_seq = ?2 AND {kinds})"
+        ),
+        key,
+    )?;
+    tx.execute(
+        &format!(
+            "DELETE FROM entry_targets WHERE target_author = ?1 AND target_seq = ?2 AND {kinds}"
+        ),
+        key,
+    )?;
+    Ok(())
+}
+
+/// Image text that arrived before its message, when the stretch `(after, upto]` of the message's
+/// author turns out not to hold it: the message expired before it reached this device.
+pub(crate) fn drop_image_text_of_holes(
+    tx: &Transaction<'_>,
+    author: DeviceId,
+    after: u64,
+    upto: u64,
+) -> Result<()> {
+    let holes = {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT t.target_seq FROM entry_targets t
+             WHERE t.target_author = ?1 AND t.target_seq > ?2 AND t.target_seq <= ?3
+               AND t.kind IN ('image-text', 'image-markdown')
+               AND NOT EXISTS (SELECT 1 FROM messages m
+                               WHERE m.author = t.target_author AND m.seq = t.target_seq)",
+        )?;
+        let rows = stmt.query_map(params![author.as_bytes(), after, upto], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<u64>>>()?
+    };
+    for seq in holes {
+        drop_image_text(tx, EntryId { author, seq })?;
     }
     Ok(())
+}
+
+fn message_exists(conn: &Connection, id: EntryId) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE author = ?1 AND seq = ?2)",
+        params![id.author.as_bytes(), id.seq],
+        |row| row.get(0),
+    )?)
 }
 
 fn insert_text(
@@ -218,7 +289,7 @@ fn insert_file(
 }
 
 /// What a file message says beyond its content: its kind, and its image or video.
-pub(crate) fn set_file_columns(tx: &Transaction<'_>, id: EntryId, file: &SharedFile) -> Result<()> {
+fn set_file_columns(tx: &Transaction<'_>, id: EntryId, file: &SharedFile) -> Result<()> {
     let (image, video) = (file.image.as_ref(), file.video.as_ref());
     tx.execute(
         "UPDATE messages SET file_kind = ?3,
@@ -269,8 +340,11 @@ fn reindex(tx: &Transaction<'_>, target: EntryId) -> Result<()> {
 /// The newest stamp among entries that `body` overrides.
 pub(crate) fn overridden_by(tx: &Transaction<'_>, body: &Body) -> Result<Option<Stamp>> {
     let newest: Option<u64> = match body {
-        Body::Recall(_) => None,
-        Body::Text(_) | Body::File(_) | Body::DirectText { .. } | Body::DirectFile { .. } => None,
+        Body::Recall(_)
+        | Body::Text(_)
+        | Body::File(_)
+        | Body::DirectText { .. }
+        | Body::DirectFile { .. } => None,
         Body::ImageText { target, .. } => tx.query_row(
             "SELECT MAX(stamp) FROM image_text WHERE target_author = ?1 AND target_seq = ?2",
             params![target.author.as_bytes(), target.seq],
@@ -303,7 +377,7 @@ pub(crate) fn overridden_by(tx: &Transaction<'_>, body: &Body) -> Result<Option<
     Ok(newest.map(Stamp))
 }
 
-pub(crate) fn have_of(tx: &rusqlite::Connection, author: DeviceId) -> Result<u64> {
+pub(crate) fn have_of(tx: &Connection, author: DeviceId) -> Result<u64> {
     let have: Option<u64> = tx
         .query_row("SELECT upto FROM have WHERE author = ?1", [author.as_bytes()], |row| row.get(0))
         .optional()?;

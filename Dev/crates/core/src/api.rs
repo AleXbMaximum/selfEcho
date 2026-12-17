@@ -389,7 +389,7 @@ pub enum Event {
     Added { messages: Vec<Message> },
     /// Anything about these changed: delivery, the file's state, its text, the kept mark.
     Changed { messages: Vec<Message> },
-    /// Expired and deleted.
+    /// Gone from every view: expired, or recalled by any device.
     Expired { ids: Vec<String> },
     /// Read `devices` again.
     Devices,
@@ -524,6 +524,11 @@ impl SelfEcho {
         self.engine.page(&conversation, filter, before, limit)
     }
 
+    /// One message this device shows, by id.
+    pub fn message(&self, id: String) -> Result<Message> {
+        self.engine.message(id.parse().map_err(invalid)?)
+    }
+
     /// Messages this device shows whose text, file name or image text contains every word, newest
     /// first.
     pub fn search(&self, words: String, limit: u32) -> Result<Vec<Message>> {
@@ -580,8 +585,9 @@ impl SelfEcho {
         self.engine.stop_file(hash.parse().map_err(invalid)?)
     }
 
-    /// Withdraws one visible message from the group. Its file is removed only after the last
-    /// local reference goes away. File checks can block on disk.
+    /// Withdraws one visible message from the group. Every device deletes selfEcho's own unchanged
+    /// copy of its file for good once no message there carries it; a file of the user's only
+    /// stops being offered. File checks can block on disk.
     pub fn recall(&self, message: String) -> Result<()> {
         self.engine.recall(message.parse().map_err(invalid)?)
     }
@@ -591,7 +597,7 @@ impl SelfEcho {
     }
 
     /// Saves recognized plain text and/or structured Markdown for an image message and syncs it to
-    /// the group.
+    /// the group. A value equal to the stored one is not written again.
     pub fn set_image_ocr(
         &self,
         message: String,
@@ -699,4 +705,214 @@ pub struct VideoPreview {
     pub duration_ms: u64,
     /// A frame as JPEG or PNG of at most 64 KB, about 640 pixels on its longer side.
     pub poster: Vec<u8>,
+}
+
+/// A rectangle in pixels of the recognized image, origin at the top left. The layout's thresholds
+/// are in pixels, so a recognizer that reports fractions of the image scales them first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "tauri",
+    derive(serde::Serialize, serde::Deserialize, specta::Type),
+    serde(rename_all = "camelCase")
+)]
+pub struct OcrBox {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "tauri",
+    derive(serde::Serialize, serde::Deserialize, specta::Type),
+    serde(rename_all = "camelCase")
+)]
+pub struct OcrWord {
+    pub text: String,
+    pub bounds: OcrBox,
+}
+
+/// `words` may be empty; with them, a line that runs across columns is split where they part.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "tauri",
+    derive(serde::Serialize, serde::Deserialize, specta::Type),
+    serde(rename_all = "camelCase")
+)]
+pub struct OcrLine {
+    pub text: String,
+    pub bounds: OcrBox,
+    pub words: Vec<OcrWord>,
+}
+
+/// What a recognizer found: positioned lines, whose structure `read_ocr` works out, or the blocks
+/// of a recognizer that found the structure itself, in reading order.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    feature = "tauri",
+    derive(serde::Serialize, serde::Deserialize, specta::Type),
+    serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")
+)]
+pub enum OcrInput {
+    Lines { lines: Vec<OcrLine> },
+    Blocks { blocks: Vec<OcrBlock> },
+}
+
+/// Text may hold line breaks between the rows the image shows. Plain text keeps the rows of a
+/// paragraph or list item, and Markdown joins them, as it does those of a heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    feature = "tauri",
+    derive(serde::Serialize, serde::Deserialize, specta::Type),
+    serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")
+)]
+pub enum OcrBlock {
+    /// The title of the page: `#` in Markdown.
+    Title {
+        text: String,
+    },
+    /// A section heading: `##`.
+    Heading {
+        text: String,
+    },
+    Paragraph {
+        text: String,
+    },
+    List {
+        items: Vec<OcrListItem>,
+    },
+    /// The first row is the header. Short rows are padded with empty cells.
+    Table {
+        rows: Vec<Vec<String>>,
+    },
+    /// As they read, with their indentation.
+    Code {
+        lines: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "tauri",
+    derive(serde::Serialize, serde::Deserialize, specta::Type),
+    serde(rename_all = "camelCase")
+)]
+pub struct OcrListItem {
+    /// 0 at the top level. An item is nested at most one level below the one before it.
+    pub depth: u32,
+    pub ordered: bool,
+    /// As recognized, such as `•` or `3.`. An ordered item keeps its number in Markdown.
+    pub marker: String,
+    pub text: String,
+}
+
+/// Both readings of recognized image text, as `set_image_ocr` stores them. Empty when nothing was
+/// recognized.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "tauri",
+    derive(serde::Serialize, specta::Type),
+    serde(rename_all = "camelCase")
+)]
+pub struct OcrDocument {
+    /// One line for each row the image shows, so an address or a verse keeps its line breaks.
+    pub text: String,
+    /// GitHub-Flavored Markdown.
+    pub markdown: String,
+}
+
+/// The plain text and Markdown of recognized image text. Every shell reads it here, so the same
+/// image reads the same everywhere.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn read_ocr(input: OcrInput) -> OcrDocument {
+    crate::ocr::read(input)
+}
+
+/// How a screenshot is encoded before it is sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    feature = "tauri",
+    derive(serde::Serialize, serde::Deserialize, specta::Type),
+    serde(rename_all = "camelCase")
+)]
+pub enum ScreenshotPreset {
+    /// PNG.
+    #[default]
+    Lossless,
+    High,
+    Balanced,
+    Compact,
+    /// At a quality the user picks within `custom_jpeg_quality_range`.
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "tauri",
+    derive(serde::Serialize, specta::Type),
+    serde(rename_all = "camelCase")
+)]
+pub struct JpegQualityRange {
+    pub lowest: u8,
+    pub highest: u8,
+}
+
+const CUSTOM_JPEG_QUALITY: std::ops::RangeInclusive<u8> = 60..=100;
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn custom_jpeg_quality_range() -> JpegQualityRange {
+    JpegQualityRange { lowest: *CUSTOM_JPEG_QUALITY.start(), highest: *CUSTOM_JPEG_QUALITY.end() }
+}
+
+/// JPEG quality a preset encodes at, or None for lossless PNG; an out-of-range custom value is an
+/// error, never clamped. `custom` is read only for `Custom`.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn screenshot_jpeg_quality(preset: ScreenshotPreset, custom: u8) -> Result<Option<u8>> {
+    Ok(match preset {
+        ScreenshotPreset::Lossless => None,
+        ScreenshotPreset::High => Some(92),
+        ScreenshotPreset::Balanced => Some(80),
+        ScreenshotPreset::Compact => Some(65),
+        ScreenshotPreset::Custom if CUSTOM_JPEG_QUALITY.contains(&custom) => Some(custom),
+        ScreenshotPreset::Custom => {
+            return Err(SelfEchoError::Invalid(format!(
+                "JPEG quality must be between {} and {}.",
+                CUSTOM_JPEG_QUALITY.start(),
+                CUSTOM_JPEG_QUALITY.end()
+            )))
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_presets_encode_at_their_quality() {
+        let invalid =
+            Err(SelfEchoError::Invalid("JPEG quality must be between 60 and 100.".into()));
+        for (preset, custom, expected) in [
+            (ScreenshotPreset::Lossless, 0, Ok(None)),
+            (ScreenshotPreset::High, 0, Ok(Some(92))),
+            (ScreenshotPreset::Balanced, 0, Ok(Some(80))),
+            (ScreenshotPreset::Compact, 0, Ok(Some(65))),
+            (ScreenshotPreset::Custom, 60, Ok(Some(60))),
+            (ScreenshotPreset::Custom, 100, Ok(Some(100))),
+            (ScreenshotPreset::Custom, 59, invalid.clone()),
+            (ScreenshotPreset::Custom, 101, invalid),
+        ] {
+            assert_eq!(screenshot_jpeg_quality(preset, custom), expected, "{preset:?} {custom}");
+        }
+    }
 }

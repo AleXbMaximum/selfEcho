@@ -163,6 +163,11 @@ impl Device {
         path.unwrap()
     }
 
+    /// Files in the recovery area, as the disk has them.
+    fn recoverable(&self) -> usize {
+        fs::read_dir(self.home.path().join("folder/.selfecho/removed")).unwrap().count()
+    }
+
     /// A file of the user's, outside the selfEcho folder.
     fn own_file(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let path = self.home.path().join(name);
@@ -738,11 +743,11 @@ fn recall_targets_one_send_and_only_reclaims_the_last_unchanged_copy() {
     mac.until("one card", || mac.messages().len() == 1);
     assert_eq!(fs::read(&saved).unwrap(), b"original");
     mac.core().recall(b.id).unwrap();
-    pc.until("recall removed the copy", || {
-        pc.messages().is_empty() && !saved.exists() && pc.core().removed_files().unwrap().len() == 1
+    pc.until("recall deleted the copy", || {
+        pc.messages().is_empty() && !saved.exists() && pc.recoverable() == 0
     });
+    assert!(pc.core().removed_files().unwrap().is_empty());
     assert_eq!(fs::read(&original).unwrap(), b"original");
-    assert!(mac.core().removed_files().unwrap().is_empty());
 
     let resent = mac.send_file(&original);
     let saved = pc.until_here("report.txt");
@@ -794,9 +799,7 @@ fn recall_reaches_every_connected_device_and_removes_pasted_files_at_both_ends()
     pc.core().recall(message.id).unwrap();
     for (device, copy) in [&mac, &pc, &phone].into_iter().zip(copies) {
         device.until("pasted file recalled", || {
-            !copy.exists()
-                && device.messages().is_empty()
-                && device.core().removed_files().unwrap().len() == 1
+            !copy.exists() && device.messages().is_empty() && device.recoverable() == 0
         });
         assert!(device.core().search("paste".into(), 10).unwrap().is_empty());
     }
@@ -816,25 +819,18 @@ fn image_ocr_text_and_markdown_sync_search_validate_and_forward() {
         .unwrap();
     let note = mac.core().send_text("plain note".into(), None).unwrap();
 
-    // Validation gates.
-    assert!(matches!(
-        mac.core().set_image_ocr(note.id, Some("hi".into()), None),
-        Err(SelfEchoError::Invalid(_))
-    ));
-    assert!(matches!(
-        mac.core().set_image_ocr(shot.id.clone(), Some("   ".into()), Some("".into())),
-        Err(SelfEchoError::Invalid(_))
-    ));
-    assert!(matches!(
-        mac.core().set_image_ocr(shot.id.clone(), Some("a".repeat(MAX_TEXT_BYTES + 1)), None),
-        Err(SelfEchoError::Invalid(_))
-    ));
+    for (label, message, text, markdown) in [
+        ("a text message", note.id.clone(), Some("hi".into()), None),
+        ("only white space", shot.id.clone(), Some("   ".into()), Some(String::new())),
+        ("too long", shot.id.clone(), Some("a".repeat(MAX_TEXT_BYTES + 1)), None),
+    ] {
+        let refused = mac.core().set_image_ocr(message, text, markdown);
+        assert!(matches!(refused, Err(SelfEchoError::Invalid(_))), "{label}: {refused:?}");
+    }
 
     let plain = "Probe Calibration\nCH-01 14.20 PASS";
     let markdown = "# Probe Calibration\n\n| Channel | Depth |\n| --- | --- |\n| CH-01 | 14.20 |";
-    mac.core()
-        .set_image_ocr(shot.id.clone(), Some(plain.into()), Some(markdown.into()))
-        .unwrap();
+    mac.core().set_image_ocr(shot.id.clone(), Some(plain.into()), Some(markdown.into())).unwrap();
 
     pc.until("PC receives image text and markdown", || {
         pc.find_file("Screenshot.png").is_some_and(|card| {
@@ -844,11 +840,90 @@ fn image_ocr_text_and_markdown_sync_search_validate_and_forward() {
         })
     });
     assert_eq!(pc.core().search("Calibration".into(), 10).unwrap().len(), 1);
+    // A file on its way would change the card between the two readings.
+    pc.until_here("Screenshot.png");
+    assert_eq!(pc.core().message(shot.id.clone()).unwrap(), pc.messages()[0]);
+    mac.core().recall(note.id.clone()).unwrap();
+    let gone = mac.core().message(note.id);
+    assert!(matches!(gone, Err(SelfEchoError::NotFound(_))), "{gone:?}");
 
     // Forwarding an image inherits its OCR text and Markdown.
-    let forwarded = pc.core().forward(shot.id, Some(mac.id())).unwrap();
+    let forwarded = pc.core().forward(shot.id.clone(), Some(mac.id())).unwrap();
     let Content::File { file } = forwarded.content else { panic!("expected file") };
     let img = file.image.expect("expected image info");
     assert_eq!(img.text.as_deref(), Some(plain));
     assert_eq!(img.markdown.as_deref(), Some(markdown));
+
+    // Saving what is already stored writes nothing, so it cannot overrule a newer reading.
+    pc.core().pause();
+    mac.until("the PC is away", || !mac.sees_online(&pc));
+    pc.core().set_image_ocr(shot.id.clone(), Some("read on the PC".into()), None).unwrap();
+    mac.core().set_image_ocr(shot.id.clone(), Some(plain.into()), Some(markdown.into())).unwrap();
+    pc.core().start().unwrap();
+    mac.until("the newer reading is kept", || {
+        let shown = mac.core().message(shot.id.clone()).unwrap();
+        let Content::File { file } = shown.content else { panic!("a file") };
+        file.image.is_some_and(|img| img.text.as_deref() == Some("read on the PC"))
+    });
+}
+
+#[test]
+fn a_direct_forward_keeps_content_offered_after_the_original_is_recalled() {
+    let (mac, pc) = pair();
+    let phone = Device::new("Phone");
+    phone.join(&mac);
+    phone.until("it heard of the PC", || phone.core().devices().unwrap().len() == 3);
+    phone.core().found_at(&pc.id(), pc.address()).unwrap();
+    phone.until("it is connected to the PC", || phone.sees_online(&pc));
+    for device in [&pc, &phone] {
+        device.change(|s| s.save_files = false);
+    }
+
+    let original = mac.own_file("figure.png", b"figure bytes");
+    let sent = mac.send_file(&original);
+    pc.until("the PC has the card", || pc.find_file("figure.png").is_some());
+    let forward = pc.core().forward(sent.id.clone(), Some(phone.id())).unwrap();
+    pc.core().send_text("after the forward".into(), None).unwrap();
+    mac.until_texts(&["after the forward"]);
+    mac.core().recall(sent.id).unwrap();
+    phone.until("the original is gone", || phone.messages().len() == 2);
+    let Content::File { file: card } = &forward.content else { panic!("a file") };
+    phone.core().get_file(card.hash.clone()).unwrap();
+    let copy = phone.until_here("figure.png");
+    assert_eq!(fs::read(&copy).unwrap(), b"figure bytes");
+
+    // The Mac only carried the direct message: recalled, it leaves the Mac's original in place.
+    pc.core().recall(forward.id).unwrap();
+    phone.until("the recall deleted its copy", || !copy.exists() && phone.recoverable() == 0);
+    mac.until("the Mac has the recall", || mac.texts() == ["after the forward"]);
+    assert_eq!(fs::read(&original).unwrap(), b"figure bytes");
+}
+
+#[test]
+fn recalled_content_sent_again_comes_back_by_one_rule() {
+    let (mac, pc) = pair();
+    let original = mac.own_file("plan.txt", b"the plan");
+    let first = mac.send_file(&original);
+    let saved = pc.until_here("plan.txt");
+    mac.core().recall(first.id).unwrap();
+    pc.until("the recall deleted its copy for good", || {
+        !saved.exists() && pc.messages().is_empty() && pc.recoverable() == 0
+    });
+
+    // Sent again, it is fetched as new. A copy cleanup already moved goes for good with a recall.
+    let second = mac.send_file(&original);
+    assert_eq!(fs::read(pc.until_here("plan.txt")).unwrap(), b"the plan");
+    mac.send_file(&mac.own_file("later.txt", b"newer"));
+    let later = pc.until_here("later.txt");
+    pc.change(|s| s.folder_limit = Some(1));
+    pc.until("cleanup removed it", || pc.recoverable() == 1);
+    mac.core().recall(second.id).unwrap();
+    pc.until("the recall deleted the removed copy", || pc.recoverable() == 0);
+    assert!(pc.core().removed_files().unwrap().is_empty());
+    assert!(later.exists());
+
+    pc.change(|s| s.folder_limit = None);
+    mac.send_file(&original);
+    assert_eq!(fs::read(pc.until_here("plan.txt")).unwrap(), b"the plan");
+    assert_eq!(fs::read(&original).unwrap(), b"the plan", "the sender's original stays");
 }

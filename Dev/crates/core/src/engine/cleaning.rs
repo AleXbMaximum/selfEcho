@@ -40,11 +40,14 @@ impl Engine {
         });
     }
 
+    /// Held by a round, and by whatever reads a file's record and then acts on it: a send that
+    /// names content in a new message, a file that arrives, a file put back. A round in between
+    /// would remove what the new message names, or move the file under it.
     pub(super) fn cleaning_lock(&self) -> MutexGuard<'_, ()> {
         self.cleaning.lock().expect("a cleanup round panicked")
     }
 
-    fn clean(&self) -> Result<()> {
+    fn clean(self: &Arc<Self>) -> Result<()> {
         let _round = self.cleaning_lock();
         let now = now_ms();
         self.remove_recalled_files()?;
@@ -54,51 +57,94 @@ impl Engine {
         self.store.set_setting(key::CLEANED_DAY, &(now / days_ms(1))).map_err(failed)
     }
 
-    pub(super) fn clean_recalls(&self) -> Result<()> {
+    pub(super) fn clean_recalls(self: &Arc<Self>) -> Result<()> {
         let _round = self.cleaning_lock();
         self.remove_recalled_files()
     }
 
-    fn remove_recalled_files(&self) -> Result<()> {
+    /// A recall whose file could not be deleted, or that failed, stays pending and the next round
+    /// tries again. One recall never stops the others or the rest of the round.
+    fn remove_recalled_files(self: &Arc<Self>) -> Result<()> {
         for (id, hash) in self.store.pending_recalls(self.me).map_err(failed)? {
-            if let Err(error) = self.remove_recalled_copy(hash) {
-                self.problem(format!(
-                    "A message was recalled but its file could not be removed. {error}"
-                ));
-                continue;
+            match self.remove_recalled_copy(hash) {
+                Ok(true) => self.store.finish_recall(id).map_err(failed)?,
+                Ok(false) => {}
+                Err(e) => self.stuck(hash, || {
+                    format!("Automatic cleanup could not settle a recalled file: {e}")
+                }),
             }
-            self.store.finish_recall(id).map_err(failed)?;
         }
         Ok(())
     }
 
-    /// A forwarded or repeated attachment shares the same local copy. A sender's original
-    /// can stop being offered to peers, but only selfEcho's own unchanged copy may be moved.
-    pub(super) fn remove_recalled_copy(&self, hash: FileHash) -> Result<()> {
-        if self.store.has_message_with(self.me, hash).map_err(failed)? {
-            return Ok(());
+    /// Settles recalled content: false while a copy could not be deleted. A forwarded or repeated
+    /// attachment shares the same local copy, and so does a direct message between two other
+    /// devices that fetch it from here.
+    pub(super) fn remove_recalled_copy(self: &Arc<Self>, hash: FileHash) -> Result<bool> {
+        if self.store.has_shown_message_with(self.me, hash).map_err(failed)? {
+            return Ok(true);
         }
         self.cancel_recalled_transfer(hash)?;
-        let Some(file) = self.store.local_file(hash).map_err(failed)? else { return Ok(()) };
-        if file.state != FileState::Here {
-            return Ok(());
+        if let Some(file) = self.store.local_file(hash).map_err(failed)? {
+            if !self.store.has_message_with(hash).map_err(failed)? {
+                if let Err(e) = self.delete_recalled(&file) {
+                    self.skip(&file, &e);
+                    return Ok(false);
+                }
+            }
         }
-        if file.origin != Origin::Ours || !matches!(file.place, Place::InFolder(_)) {
-            return self.file_is_gone(hash);
+        // A message that carries it may have arrived meanwhile, also after its download was
+        // cancelled: it is fetched as any new file is.
+        self.save_automatically(Some(hash))?;
+        self.start_transfers();
+        Ok(true)
+    }
+
+    /// selfEcho's own unchanged copy, in the folder or in the recovery area, is deleted for good
+    /// and its record dropped, so content sent again is fetched as new. The sender's original and
+    /// a copy the user changed are theirs: they only stop being offered.
+    fn delete_recalled(&self, file: &LocalFile) -> Result<()> {
+        let hash = file.hash;
+        let ours = file.origin == Origin::Ours && matches!(file.place, Place::InFolder(_));
+        match &file.state {
+            FileState::Gone => return Ok(()),
+            FileState::Here if !ours => {
+                if self.store.stop_offering_uncarried(hash).map_err(failed)? {
+                    self.no_longer_here(hash)?;
+                }
+                return Ok(());
+            }
+            FileState::Here => {
+                if !self.still_ours(file)? {
+                    return self.file_is_gone(hash);
+                }
+                // Moved out and recorded first: the move checks that the user did not change it
+                // meanwhile, and a deletion that fails is tried again from the recovery area.
+                self.remove_file(file, now_ms())?;
+                let moved = self.store.local_file(hash).map_err(failed)?;
+                let Some(FileState::Removed { place, .. }) = moved.map(|file| file.state) else {
+                    return Ok(());
+                };
+                self.delete_removed(&place)?;
+            }
+            FileState::Removed { place, .. } => self.delete_removed(place)?,
+            FileState::Cleaned { .. } => {}
         }
-        let path = self.path_of(&file);
+        self.store.forget_local_file(hash).map_err(failed)?;
+        self.files_look_different(&[hash])?;
+        self.events.send(Event::Totals);
+        Ok(())
+    }
+
+    /// Whether the file still has the bytes its record names.
+    fn still_ours(&self, file: &LocalFile) -> Result<bool> {
+        let path = self.path_of(file);
         let expected = Stat { size: file.size, modified_ms: file.modified_ms };
         if selfecho_folder::stat(&path).map_err(failed)? != Some(expected) {
-            return self.file_is_gone(hash);
+            return Ok(false);
         }
         let (actual, _) = selfecho_folder::hash::hash_file(&path).map_err(failed)?;
-        if actual != hash {
-            return self.file_is_gone(hash);
-        }
-        if !self.store.has_message_with(self.me, hash).map_err(failed)? {
-            self.remove_file(&file, now_ms())?;
-        }
-        Ok(())
+        Ok(actual == file.hash)
     }
 
     fn delete_old_removed(&self, now: u64) -> Result<()> {
@@ -127,10 +173,17 @@ impl Engine {
 
     /// One file that is locked or open elsewhere must not stop the round. The next one tries again.
     fn skip(&self, file: &LocalFile, e: &SelfEchoError) {
-        if self.state().stuck.insert(file.hash) {
+        self.stuck(file.hash, || {
             let path = self.path_of(file);
             let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-            self.problem(format!("Automatic cleanup could not remove “{name}”: {e}"));
+            format!("Automatic cleanup could not remove “{name}”: {e}")
+        });
+    }
+
+    /// Tells the user once for each file, however many rounds it stays stuck.
+    fn stuck(&self, hash: FileHash, problem: impl FnOnce() -> String) {
+        if self.state().stuck.insert(hash) {
+            self.problem(problem());
         }
     }
 

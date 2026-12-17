@@ -1,8 +1,8 @@
 //! Where the content of each message is on this device, if it is here at all.
 
-use crate::{device_at, hash_at, messages::SHOWN, path_text, Result, Store, StoreError};
+use crate::{hash_at, messages::SHOWN, path_text, Result, Store, StoreError};
 use rusqlite::{params, types::Type, OptionalExtension, Row};
-use selfecho_model::id::{DeviceId, EntryId, FileHash};
+use selfecho_model::id::{DeviceId, FileHash};
 use std::path::{Path, PathBuf};
 
 /// Where a file lives. A path inside the folder is stored relative to it: on iPhone the app's
@@ -48,6 +48,15 @@ pub struct LocalFile {
     pub size: u64,
     pub modified_ms: u64,
     pub stored_ms: u64,
+}
+
+/// Content automatic saving still has to bring here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsaved {
+    pub hash: FileHash,
+    /// As the newest message that carries it names it.
+    pub name: String,
+    pub size: u64,
 }
 
 /// A file cleanup may consider: `Ours`, `Here` and inside the folder.
@@ -108,45 +117,6 @@ fn state_columns(state: &FileState) -> Result<(&'static str, Option<u64>, Option
 }
 
 impl Store {
-    pub fn pending_recalls(&self, me: DeviceId) -> Result<Vec<(EntryId, FileHash)>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(&format!(
-            "SELECT m.author, m.seq, m.file_hash FROM recalls m WHERE pending = 1 AND {SHOWN}"
-        ))?;
-        let pending = stmt
-            .query_map([me.as_bytes()], |row| {
-                let id = EntryId { author: device_at(row, 0)?, seq: row.get(1)? };
-                Ok((id, hash_at(row, 2)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(pending)
-    }
-
-    /// A second recall of the same content may have arrived during the file check.
-    pub fn finish_recall(&self, id: EntryId) -> Result<()> {
-        self.lock().execute(
-            "UPDATE recalls SET pending=0 WHERE author=?1 AND seq=?2",
-            params![id.author.as_bytes(), id.seq],
-        )?;
-        Ok(())
-    }
-
-    pub fn has_message_with(&self, me: DeviceId, hash: FileHash) -> Result<bool> {
-        Ok(self.lock().query_row(
-            &format!("SELECT EXISTS (SELECT 1 FROM messages m WHERE m.file_hash=?2 AND {SHOWN})"),
-            params![me.as_bytes(), hash.as_bytes()],
-            |row| row.get(0),
-        )?)
-    }
-
-    pub fn was_recalled(&self, me: DeviceId, hash: FileHash) -> Result<bool> {
-        Ok(self.lock().query_row(
-            &format!("SELECT EXISTS (SELECT 1 FROM recalls m WHERE m.file_hash=?2 AND {SHOWN})"),
-            params![me.as_bytes(), hash.as_bytes()],
-            |row| row.get(0),
-        )?)
-    }
-
     pub fn local_file(&self, hash: FileHash) -> Result<Option<LocalFile>> {
         let found = self
             .lock()
@@ -200,6 +170,13 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NoSuchFile(hash));
         }
+        Ok(())
+    }
+
+    /// Drops the record of a copy deleted for good, so that a message that carries the content
+    /// again fetches it as new.
+    pub fn forget_local_file(&self, hash: FileHash) -> Result<()> {
+        self.lock().execute("DELETE FROM local_files WHERE hash = ?1", [hash.as_bytes()])?;
         Ok(())
     }
 
@@ -291,22 +268,46 @@ impl Store {
         )?)
     }
 
-    /// Content that messages newer than `since_ms` refer to and this device never had: no local
-    /// record at all. Newest first. This is what automatic saving still has to fetch.
-    pub fn never_received(&self, me: DeviceId, since_ms: u64) -> Result<Vec<(FileHash, u64)>> {
+    /// Stops offering content that no stored message carries any more: `Here` becomes `Gone`, in
+    /// one step with the check, so that a message that arrives meanwhile keeps it offered. False
+    /// when a message still carries it or it was not here.
+    pub fn stop_offering_uncarried(&self, hash: FileHash) -> Result<bool> {
+        let changed = self.lock().execute(
+            "UPDATE local_files SET state = 'gone', state_at = NULL, removed_place = NULL
+             WHERE hash = ?1 AND state = 'here'
+               AND NOT EXISTS (SELECT 1 FROM messages WHERE file_hash = ?1)",
+            [hash.as_bytes()],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// What automatic saving still has to bring here, newest first: content that messages shown to
+    /// `me` and newer than `since_ms` carry, of which this device has no record. `only` narrows it
+    /// to one content. Settings and the user's own choices are the caller's.
+    pub fn unsaved(
+        &self,
+        me: DeviceId,
+        since_ms: u64,
+        only: Option<FileHash>,
+    ) -> Result<Vec<Unsaved>> {
         // A stamp keeps milliseconds above 16 counter bits; the database holds at most i64.
         let since = since_ms.saturating_mul(1 << 16).min(i64::MAX as u64);
         let conn = self.lock();
+        // With MAX, SQLite reads the other columns from the row that has the maximum.
         let mut stmt = conn.prepare(&format!(
-            "SELECT m.file_hash, MAX(m.file_size) FROM messages m
+            "SELECT m.file_hash, m.file_name, m.file_size, MAX(m.at) FROM messages m
              WHERE m.file_hash IS NOT NULL AND m.at >= ?2 AND {SHOWN}
+               AND (?3 IS NULL OR m.file_hash = ?3)
                AND NOT EXISTS (SELECT 1 FROM local_files l WHERE l.hash = m.file_hash)
              GROUP BY m.file_hash ORDER BY MAX(m.at) DESC, m.file_hash"
         ))?;
-        let files = stmt
-            .query_map(params![me.as_bytes(), since], |row| Ok((hash_at(row, 0)?, row.get(1)?)))?
+        let only = only.as_ref().map(FileHash::as_bytes);
+        let unsaved = stmt
+            .query_map(params![me.as_bytes(), since, only], |row| {
+                Ok(Unsaved { hash: hash_at(row, 0)?, name: row.get(1)?, size: row.get(2)? })
+            })?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(files)
+        Ok(unsaved)
     }
 
     /// The folder moved: turns every `InFolder` place into `Outside` under `old_root`. Cleanup

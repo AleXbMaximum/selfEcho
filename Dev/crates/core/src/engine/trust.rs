@@ -110,8 +110,13 @@ impl Engine {
         let Some(port) = self.state().online.as_ref().map(|o| o.port) else {
             return Err(SelfEchoError::Invalid("selfEcho is paused. Resume it first.".into()));
         };
+        // Made anyway, it would carry no address to type or scan, and not say why.
+        let addresses = addresses::own(port).map_err(|e| {
+            SelfEchoError::Failed(format!(
+                "The network addresses of this device could not be read: {e}."
+            ))
+        })?;
         let code = pairing::new_code().map_err(failed)?;
-        let addresses = addresses::own(port);
         static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let number = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.state().invitation = Some(Open { code: code.clone(), attempts: ATTEMPTS, number });

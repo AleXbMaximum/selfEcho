@@ -373,7 +373,7 @@ fn expiry_spares_kept_messages_and_all_state() {
     store.append(me, Stamp(8), &Body::DeviceAdded(info(4, "Phone"))).unwrap();
     store.append(me, Stamp(9), &Body::MessageDays(Some(30))).unwrap();
     store.append(me, Stamp(10), &text("recent")).unwrap();
-    // Text for a message this device has not got yet must survive the sweep; a second text for
+    // Text for a message this device has not got yet must survive the expiry; a second text for
     // the doomed one goes with it.
     store.apply(&lone(5, 3, &Body::ImageText { target: eid(6, 1), text: "early".into() })).unwrap();
     store.apply(&lone(7, 3, &Body::ImageText { target: doomed.id, text: "rival".into() })).unwrap();
@@ -646,7 +646,7 @@ fn a_direct_message_is_kept_by_everyone_and_shown_to_two() {
         let counts = store.counts(viewer).unwrap();
         assert_eq!(counts.pdfs + counts.videos, files.len() as u64, "{label}: counts");
         let never: Vec<u8> =
-            store.never_received(viewer, 0).unwrap().iter().map(|(hash, _)| hash.0[0]).collect();
+            store.unsaved(viewer, 0, None).unwrap().iter().map(|file| file.hash.0[0]).collect();
         assert_eq!(never, files, "{label}: what it fetches");
         let with_content = store.messages_with(viewer, FileHash([3; 32])).unwrap();
         assert_eq!(with_content.len(), usize::from(files.contains(&3)), "{label}: by content");
@@ -729,48 +729,6 @@ fn reopening_keeps_everything() {
     assert_eq!(next.id.seq, 5);
 }
 
-/// A database of the first version kept direct messages unread and never had video columns.
-#[test]
-fn a_database_of_the_first_version_learns_direct_messages_and_videos() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("selfecho.db");
-    let video = SharedVideo { width: 640, height: 360, duration_ms: 1_500, poster: vec![9] };
-    {
-        let store = Store::open(&path).unwrap();
-        store.append(dev(1), Stamp(1), &plain_file(1, "Fig 2.pdf")).unwrap();
-        let clip = SharedFile { video: Some(video.clone()), ..shared(2, "clip") };
-        store.append(dev(1), Stamp(2), &Body::File(clip)).unwrap();
-        store
-            .append(dev(1), Stamp(3), &Body::DirectText { to: ME, text: "just us".into() })
-            .unwrap();
-    }
-    let first = rusqlite::Connection::open(&path).unwrap();
-    first
-        .execute_batch(
-            "DELETE FROM search WHERE rowid IN (SELECT id FROM messages WHERE to_device IS NOT NULL);
-             DELETE FROM messages WHERE to_device IS NOT NULL;
-             DROP INDEX messages_kind; DROP INDEX messages_direct;
-             ALTER TABLE messages DROP COLUMN to_device; ALTER TABLE messages DROP COLUMN file_kind;
-             ALTER TABLE messages DROP COLUMN video_width; ALTER TABLE messages DROP COLUMN video_height;
-             ALTER TABLE messages DROP COLUMN video_ms; ALTER TABLE messages DROP COLUMN video_poster;
-             DROP TABLE recalls;
-             PRAGMA user_version = 1;",
-        )
-        .unwrap();
-    drop(first);
-
-    let store = Store::open(&path).unwrap();
-    let all = store.page(ME, Conversation::All, Filter::All, None, 10).unwrap();
-    assert_eq!(ids(&all), [1, 2, 3]);
-    assert_eq!(all[2].to, Some(ME));
-    assert_eq!(store.search(ME, "just us", 5).unwrap().len(), 1);
-    let videos = store.page(ME, Conversation::All, Filter::Files(FileKind::Video), None, 10);
-    let videos = videos.unwrap();
-    let Content::File { file, .. } = &videos[0].content else { panic!("a file") };
-    assert_eq!(file.video, Some(video));
-    assert_eq!(store.counts(ME).unwrap(), Counts { images: 0, videos: 1, pdfs: 1, other_files: 0 });
-}
-
 #[test]
 fn a_database_from_a_newer_version_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -825,18 +783,19 @@ fn local_files_round_trip_and_feed_cleanup() {
     store.append(me, Stamp::from_ms(3_500), &plain_file(3, "three-again.bin")).unwrap();
     store.append(me, Stamp::from_ms(4_000), &Body::Keep { target: eid(1, 2), keep: true }).unwrap();
 
-    assert_eq!(store.never_received(ME, 0).unwrap().len(), 3);
-    assert_eq!(
-        store.never_received(ME, 2_000).unwrap(),
-        [(FileHash([3; 32]), 7), (FileHash([2; 32]), 7)]
-    );
-    assert!(store.never_received(ME, 5_000).unwrap().is_empty());
+    let unsaved = |since_ms, only| -> Vec<(u8, String)> {
+        let unsaved = store.unsaved(ME, since_ms, only).unwrap();
+        unsaved.into_iter().map(|f| (f.hash.0[0], f.name)).collect()
+    };
+    assert_eq!(unsaved(0, None).len(), 3);
+    assert_eq!(unsaved(2_000, None), [(3, "three-again.bin".into()), (2, "two.bin".into())]);
+    assert!(unsaved(5_000, None).is_empty());
     assert_eq!(store.folder_bytes().unwrap(), 0);
 
     for (n, origin) in [(1, Origin::Ours), (2, Origin::Ours), (3, Origin::Theirs)] {
         store.put_local_file(&local(n, origin)).unwrap();
     }
-    assert!(store.never_received(ME, 0).unwrap().is_empty());
+    assert!(unsaved(0, None).is_empty());
     assert_eq!(store.held().unwrap().len(), 3);
     assert_eq!(store.folder_bytes().unwrap(), 20, "only Ours, Here and in the folder");
     let stored = store.stored_files(ME).unwrap();
@@ -852,7 +811,7 @@ fn local_files_round_trip_and_feed_cleanup() {
     assert_eq!(store.folder_bytes().unwrap(), 0);
     let back = store.removed_files(ME).unwrap();
     assert_eq!(back.len(), 1);
-    assert_eq!((back[0].0.state.clone(), back[0].1.as_str()), (removed, "one.bin"));
+    assert_eq!((back[0].0.state.clone(), back[0].1.as_str()), (removed.clone(), "one.bin"));
     let cleaned = store.local_file(FileHash([2; 32])).unwrap().unwrap();
     assert_eq!(cleaned.state, FileState::Cleaned { at_ms: 50 });
     assert!(matches!(
@@ -870,6 +829,24 @@ fn local_files_round_trip_and_feed_cleanup() {
     assert_eq!(store.local_file(FileHash([7; 32])).unwrap().unwrap(), outside);
     assert!(store.stored_files(ME).unwrap().is_empty());
     assert_eq!(store.folder_bytes().unwrap(), 0);
+
+    // Content whose record is dropped, as a recall drops it, is saved again when a new message
+    // carries it. Content the user or a cleanup took keeps its record and is not.
+    let one = FileHash([1; 32]);
+    store.set_file_state(one, &removed).unwrap();
+    store.append(me, Stamp::from_ms(5_000), &Body::Recall(eid(1, 1))).unwrap();
+    store.append(me, Stamp::from_ms(6_000), &plain_file(1, "one-again.bin")).unwrap();
+    store.append(me, Stamp::from_ms(7_000), &plain_file(2, "two-again.bin")).unwrap();
+    assert!(unsaved(0, None).is_empty(), "what a cleanup took keeps its record");
+    store.forget_local_file(one).unwrap();
+    assert_eq!(unsaved(0, None), [(1, "one-again.bin".into())]);
+    assert_eq!(unsaved(0, Some(one)).len(), 1);
+    assert!(unsaved(0, Some(FileHash([2; 32]))).is_empty());
+    assert!(!store.stop_offering_uncarried(one).unwrap(), "there is no record");
+    assert!(store.stop_offering_uncarried(FileHash([7; 32])).unwrap());
+    assert_eq!(store.local_file(FileHash([7; 32])).unwrap().unwrap().state, FileState::Gone);
+    store.append(me, Stamp::from_ms(8_000), &plain_file(7, "seven.bin")).unwrap();
+    assert_eq!(unsaved(0, None), [(1, "one-again.bin".into())], "the user's file keeps its record");
 }
 
 #[test]
@@ -1045,16 +1022,18 @@ fn recall_erases_search_and_relay_content_in_every_delivery_order() {
     for batches in permutations(&[
         lone(1, 1, &image_file(7, "notebook.jpg")),
         lone(2, 2, &Body::ImageText { target, text: "blueprint".into() }),
-        lone(3, 3, &Body::Recall(target)),
+        lone(5, 3, &Body::ImageMarkdown { target, markdown: "# blueprint".into() }),
+        lone(6, 4, &Body::Keep { target, keep: true }),
+        lone(3, 5, &Body::Recall(target)),
     ]) {
         let (_dir, store) = open();
         deliver(&store, &batches);
-        store.apply(&lone(4, 4, &Body::Recall(target))).unwrap();
+        store.apply(&lone(4, 6, &Body::Recall(target))).unwrap();
         assert!(store.message(ME, target).unwrap().is_none());
         for word in ["notebook", "blueprint"] {
             assert!(store.search(ME, word, 10).unwrap().is_empty());
         }
-        for author in [1, 2] {
+        for author in [1, 2, 5, 6] {
             let batch = store.batch_after(dev(author), 0, usize::MAX).unwrap().unwrap();
             assert!(batch.entries.is_empty());
             assert_eq!(batch.upto, 1);
@@ -1063,70 +1042,64 @@ fn recall_erases_search_and_relay_content_in_every_delivery_order() {
 }
 
 #[test]
-fn upgrading_folds_previously_unknown_recalls_and_resumes_pending_cleanup() {
-    let (dir, store) = open();
-    let path = dir.path().join("selfecho.db");
-    let target = eid(1, 1);
-    let mut unknown = lone(2, 2, &Body::Recall(target));
-    unknown.entries[0].kind = "future-recall".into();
-    deliver(&store, &[lone(1, 1, &plain_file(5, "note.txt")), unknown]);
-    assert!(store.message(ME, target).unwrap().is_some());
-    drop(store);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "DROP TABLE recalls; UPDATE entries SET kind = 'recall' WHERE kind = 'future-recall';
-         PRAGMA user_version = 2;",
-        )
-        .unwrap();
-    let upgraded = Store::open(&path).unwrap();
-    assert!(upgraded.message(ME, target).unwrap().is_none());
-    let hash = FileHash([5; 32]);
-    assert_eq!(upgraded.pending_recalls(ME).unwrap(), [(target, hash)]);
-    upgraded.finish_recall(target).unwrap();
-    drop(upgraded);
-    assert!(Store::open(&path).unwrap().pending_recalls(ME).unwrap().is_empty());
+fn a_recall_leaves_a_file_to_clean_up_where_it_was_shown_or_is_held() {
+    for (to, held, pending) in [
+        (None, false, true),
+        (Some(ME), false, true),
+        (Some(dev(2)), false, false),
+        (Some(dev(2)), true, true),
+    ] {
+        let (_dir, store) = open();
+        let file = shared(5, "note.txt");
+        let body = match to {
+            None => Body::File(file),
+            Some(to) => Body::DirectFile { to, file },
+        };
+        if held {
+            store.put_local_file(&local(5, Origin::Theirs)).unwrap();
+        }
+        deliver(&store, &[lone(1, 1, &body), lone(3, 2, &Body::Recall(eid(1, 1)))]);
+        let expected = if pending { vec![(eid(1, 1), FileHash([5; 32]))] } else { vec![] };
+        assert_eq!(store.pending_recalls(ME).unwrap(), expected, "to {to:?}, held {held}");
+        assert_eq!(store.pending_recalls(ME).unwrap(), expected, "to {to:?}, held {held}, again");
+    }
 }
 
+/// Image text and Markdown go with their message, whoever wrote them and whenever they arrive.
 #[test]
-fn image_markdown_folds_migrates_expires_and_recalls_cleanly() {
-    let (dir, store) = open();
-    let path = dir.path().join("selfecho.db");
+fn image_text_expires_with_its_message_in_any_arrival_order() {
+    let (_dir, store) = open();
     let target = eid(1, 1);
-    let mut unknown = lone(2, 2, &Body::ImageMarkdown { target, markdown: "# Title\n\n- A".into() });
-    unknown.entries[0].kind = "future-md".into();
-    deliver(&store, &[lone(1, 1, &image_file(7, "shot.png")), unknown]);
+    let markdown = |markdown: &str| Body::ImageMarkdown { target, markdown: markdown.into() };
+    store.append(dev(1), Stamp(1), &image_file(7, "shot.png")).unwrap();
+    store.append(dev(1), Stamp(2), &markdown("# Own")).unwrap();
+    deliver(&store, &[lone(2, 3, &Body::ImageText { target, text: "harbor".into() })]);
+    store.append(dev(1), Stamp(4), &markdown("## Newer")).unwrap();
     assert!(matches!(
         store.message(ME, target).unwrap().unwrap().content,
-        Content::File { markdown: None, .. }
-    ));
-    drop(store);
-
-    // Simulate a v3 database that received "image-markdown" unread before upgrading to v4.
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "DROP TABLE image_markdown;
-             UPDATE entries SET kind = 'image-markdown' WHERE kind = 'future-md';
-             PRAGMA user_version = 3;",
-        )
-        .unwrap();
-    let upgraded = Store::open(&path).unwrap();
-    assert!(matches!(
-        upgraded.message(ME, target).unwrap().unwrap().content,
-        Content::File { markdown: Some(ref md), .. } if md == "# Title\n\n- A"
+        Content::File { text: Some(ref text), markdown: Some(ref md), .. }
+            if text == "harbor" && md == "## Newer"
     ));
 
-    // Newer LWW markdown overwrites older; recall erases both table row and log entry.
-    upgraded
-        .append(dev(1), Stamp(10), &Body::ImageMarkdown { target, markdown: "## Newer".into() })
-        .unwrap();
-    assert!(matches!(
-        upgraded.message(ME, target).unwrap().unwrap().content,
-        Content::File { markdown: Some(ref md), .. } if md == "## Newer"
-    ));
-    upgraded.apply(&lone(3, 12, &Body::Recall(target))).unwrap();
-    assert!(upgraded.message(ME, target).unwrap().is_none());
-    let author2 = upgraded.batch_after(dev(2), 0, usize::MAX).unwrap().unwrap();
-    assert!(author2.entries.is_empty());
+    assert_eq!(store.expire_messages(ME, Stamp(100)).unwrap(), [target]);
+    assert!(store.message(ME, target).unwrap().is_none());
+    assert!(store.search(ME, "harbor", 10).unwrap().is_empty());
+    for author in [1, 2] {
+        let batch = store.batch_after(dev(author), 0, usize::MAX).unwrap().unwrap();
+        assert!(batch.entries.is_empty(), "the entries of {author} went with it");
+    }
+
+    // One that names a message already expired here is dropped as it arrives.
+    store.apply(&lone(3, 5, &markdown("# Late"))).unwrap();
+    assert!(store.batch_after(dev(3), 0, usize::MAX).unwrap().unwrap().entries.is_empty());
+
+    // One that arrives before its message waits for it, and goes when its stretch of the log
+    // turns out not to hold it any more.
+    let early = EntryId { author: dev(4), seq: 2 };
+    let named = Body::ImageText { target: early, text: "early".into() };
+    store.apply(&lone(5, 6, &named)).unwrap();
+    assert_eq!(store.batch_after(dev(5), 0, usize::MAX).unwrap().unwrap().entries.len(), 1);
+    let first = RawEntry::new(eid(4, 1), Stamp(7), &text("before it"));
+    store.apply(&Batch { author: dev(4), after: 0, upto: 2, entries: vec![first] }).unwrap();
+    assert!(store.batch_after(dev(5), 0, usize::MAX).unwrap().unwrap().entries.is_empty());
 }

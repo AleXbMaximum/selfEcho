@@ -26,7 +26,7 @@ use selfecho_folder::Folder;
 use selfecho_model::{
     clock::{now_ms, Clock},
     entry::{Body, Platform, RawEntry},
-    id::{DeviceId, FileHash, GroupId},
+    id::{DeviceId, EntryId, FileHash, GroupId},
 };
 use selfecho_net::{identity::Identity, tls::Tls};
 use selfecho_store::Store;
@@ -111,6 +111,8 @@ struct State {
     odd_clocks: HashSet<DeviceId>,
     /// Files cleanup could not move, which the user was told about.
     stuck: HashSet<FileHash>,
+    /// The network interfaces could not be read, which the user was told about.
+    no_interfaces: bool,
     /// Windows PCs whose files could not be fetched, which the user was told about.
     unreachable_pcs: HashSet<DeviceId>,
 }
@@ -134,6 +136,7 @@ impl Engine {
         let data = Path::new(&setup.data_dir);
         std::fs::create_dir_all(data).map_err(|e| failed(format!("{}: {e}", data.display())))?;
         let store = Store::open(&data.join("selfecho.sqlite3")).map_err(failed)?;
+        let started_over = store.replaced_older().is_some();
 
         let identity = match (
             store.setting::<Vec<u8>>(key::CERTIFICATE).map_err(failed)?,
@@ -181,10 +184,7 @@ impl Engine {
             clock,
             events: Events::start(listener),
             folder,
-            state: Mutex::new(State {
-                own_ip: addresses::own_ips().into_iter().next(),
-                ..State::default()
-            }),
+            state: Mutex::default(),
             transfers: transfers::Transfers::default(),
             serving: activity::Serving::default(),
             pace: Mutex::default(),
@@ -195,6 +195,13 @@ impl Engine {
             runtime,
             options,
         });
+        if started_over {
+            engine.problem(
+                "This device started over with a new database: the old one came from an earlier \
+                 test build of selfEcho, so pair it with your other devices again.",
+            );
+        }
+        engine.read_own_ip();
         engine.adopt_removed_files()?;
         engine.queue_missing_files()?;
         engine.clean_recalls()?;
@@ -275,8 +282,7 @@ impl Engine {
     }
 
     pub fn network_changed(self: &Arc<Self>) {
-        let ip = addresses::own_ips().into_iter().next();
-        self.state().own_ip = ip;
+        self.read_own_ip();
         self.events.send(Event::Devices);
         for link in self.state().links.values() {
             let _ = link.out.send(Out::Probe);
@@ -290,6 +296,15 @@ impl Engine {
         let entry = self.store.append(self.me, self.clock.next(), body).map_err(failed)?;
         self.log_grew();
         Ok(entry)
+    }
+
+    /// Writes entries that belong together, such as a file and its image text, so that no device
+    /// gets one without the others. `bodies` is given the id of the first.
+    fn write_all(&self, bodies: impl FnOnce(EntryId) -> Vec<Body>) -> Result<Vec<RawEntry>> {
+        let written =
+            self.store.append_all(self.me, || self.clock.next(), bodies).map_err(failed)?;
+        self.log_grew();
+        Ok(written)
     }
 
     fn log_grew(&self) {

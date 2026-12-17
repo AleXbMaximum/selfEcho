@@ -68,7 +68,7 @@ On the user's Windows PC (`ssh win`), `cargo.exe` and `rustc.exe` in `.cargo\bin
 
 - **Nothing leaves the local network.** No telemetry, update check, relay or cloud service.
 - **Idle costs nothing.** No polling timer and no heartbeat. Work starts from an event: a frame, a Bonjour sighting, a network change, a user action. Anything periodic piggybacks on the first event of the day.
-- **The user's files are theirs.** Only a file selfEcho wrote, unchanged since, may be cleaned up, and it is recoverable first. A sent file is never moved, renamed or deleted.
+- **The user's files are theirs.** Only a file selfEcho wrote, unchanged since, may be cleaned up, and it is recoverable first; a recall deletes such a copy for good. A sent file is never moved, renamed or deleted.
 - **Received data is untrusted until checked.** File names go through `folder::name::safe_name`, content through its hash, peers through membership. Sizes from the network are bounded before anything is allocated.
 - **Fail loudly.** No default in place of a missing or failed value, no swallowed error, no partial result shown as complete. An error message says what happened in words a user understands.
 - **Rules live in Rust.** Shells show state and send actions; they never decide what syncs, what is cleaned up or what a state means.
