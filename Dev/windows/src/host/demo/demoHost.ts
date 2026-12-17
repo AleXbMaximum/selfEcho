@@ -389,7 +389,7 @@ export async function demoHost(query: URLSearchParams): Promise<Host> {
   function joined(code: string) {
     return later(() => {
       if (code !== "123456") throw "That code is not right. Check the six digits and try again.";
-      const device = { id: "d-imac", name: "Studio iMac", platform: "mac" as const, isThis: false, online: true, behind: 0, lastSeenMs: Date.now() };
+      const device = { id: "d-imac", name: "Studio iMac", platform: "mac" as const, isThis: false, online: true, ip: "192.168.1.23", behind: 0, lastSeenMs: Date.now() };
       devices = [...devices, device];
       nearby = nearby.filter((n) => n.id !== device.id);
       emit({ kind: "devices" }, { kind: "nearby" });

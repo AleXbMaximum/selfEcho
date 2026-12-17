@@ -455,6 +455,7 @@ mod tests {
             platform: Platform::Iphone,
             is_this: false,
             online,
+            ip: None,
             behind,
             last_seen_ms,
         }

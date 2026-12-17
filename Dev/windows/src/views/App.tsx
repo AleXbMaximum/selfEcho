@@ -171,24 +171,18 @@ function useShortcuts(store: Store) {
   }, [store]);
 }
 
-/** Files from Explorer go to the sidebar entry they are dropped on, or anywhere else to the open conversation. */
+/** Files from Explorer go to the targeted conversation or, outside the entries, to the open one. */
 function useFileDrops(store: Store) {
   useEffect(() => {
     let stop: (() => void) | undefined;
     let gone = false;
     store.host
       .onDrag((drag) => {
-        switch (drag.kind) {
-          case "over":
-            store.dragFilesOver(entryAt(drag.at.x, drag.at.y));
-            break;
-          case "drop":
-            void store.dropFiles(drag.paths, entryAt(drag.at.x, drag.at.y));
-            break;
-          case "leave":
-            store.endDrag();
-            break;
-        }
+        if (drag.kind === "leave") return store.endDrag();
+        const target = entryAt(drag.at.x, drag.at.y);
+        if (target === "local") return store.endDrag();
+        if (drag.kind === "over") store.dragFilesOver(target);
+        else void store.dropFiles(drag.paths, target);
       })
       .then(
         (unlisten) => {

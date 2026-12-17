@@ -129,10 +129,10 @@
   background: transparent;
   text-align: left;
 }
-.entry:hover {
+button.entry:hover {
   background: var(--surface-hover);
 }
-.entry:active {
+button.entry:active {
   background: var(--surface-pressed);
 }
 .entry[aria-current="page"] {
@@ -186,6 +186,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.entry-ip {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.entry-ip,
 .entry-status {
   font-size: var(--text-caption);
   line-height: var(--line-caption);

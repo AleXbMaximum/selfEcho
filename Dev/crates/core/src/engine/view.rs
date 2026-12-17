@@ -14,7 +14,7 @@ use selfecho_store::{
     files::{FileState, LocalFile},
     messages,
 };
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf};
 
 /// Largest number of messages in one event.
 const EVENT_MESSAGES: usize = 100;
@@ -270,6 +270,7 @@ impl Engine {
             platform: platform_out(self.platform),
             is_this: true,
             online: true,
+            ip: self.state().own_ip.map(|ip| ip.to_string()),
             behind: 0,
             last_seen_ms: None,
         }];
@@ -280,12 +281,20 @@ impl Engine {
         others.retain(|member| member.info.id != self.me);
         others.sort_by_cached_key(|member| (member.info.name.to_lowercase(), member.info.id));
         for member in others {
+            let live = self.state().links.get(&member.info.id).map(|link| link.address);
+            let address = match (live, member.last_address) {
+                (None, Some(last)) => Some(last.parse::<SocketAddr>().map_err(|e| {
+                    failed(format!("Could not read the last IP of {}: {e}", member.info.name))
+                })?),
+                _ => live,
+            };
             devices.push(Device {
                 id: member.info.id.to_string(),
                 name: member.info.name,
                 platform: platform_out(member.info.platform),
                 is_this: false,
-                online: self.is_linked(member.info.id),
+                online: live.is_some(),
+                ip: address.map(|a| a.ip().to_canonical().to_string()),
                 behind: self.store.behind(self.me, member.info.id).map_err(failed)?,
                 last_seen_ms: member.last_seen_ms.map(|ms| ms as i64),
             });

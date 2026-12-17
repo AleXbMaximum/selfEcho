@@ -596,6 +596,34 @@ fn a_removed_device_gets_nothing_more_from_one_that_had_not_heard() {
 }
 
 #[test]
+fn devices_show_the_local_ip_and_keep_the_last_connected_peer_ip() {
+    let mac = Device::new("Mac");
+    mac.core().network_changed();
+    mac.until("the network change refreshes devices even when alone", || {
+        mac.heard.0.lock().unwrap().contains(&Event::Devices)
+    });
+    let local = mac.core().devices().unwrap().remove(0);
+    assert!(local.is_this);
+    let invitation = mac.core().invite().unwrap();
+    let address = invitation.address.map(|a| a.parse::<std::net::SocketAddr>().unwrap());
+    assert_eq!(local.ip, address.map(|a| a.ip().to_string()));
+    mac.core().stop_inviting();
+
+    let pc = Device::new("PC");
+    pc.join(&mac);
+    for online in [true, false] {
+        if !online {
+            pc.core().pause();
+            mac.until("the PC is away", || !mac.sees_online(&pc));
+        }
+        let devices = mac.core().devices().unwrap();
+        assert_eq!(devices[0], local);
+        assert_eq!(devices[1].online, online);
+        assert_eq!(devices[1].ip.as_deref(), Some("127.0.0.1"));
+    }
+}
+
+#[test]
 fn devices_meet_again_after_every_short_pause() {
     let (mac, pc) = pair();
     for round in 0..10 {

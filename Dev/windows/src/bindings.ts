@@ -116,6 +116,8 @@ export type Device = {
 	platform: Platform,
 	isThis: boolean,
 	online: boolean,
+	/**  This device's preferred IP, a connected peer's IP, or its last known IP while away. */
+	ip: string | null,
 	/**  Messages it does not have yet. */
 	behind: number,
 	/**  When it was last connected. `None` for this device, and for one never reached. */

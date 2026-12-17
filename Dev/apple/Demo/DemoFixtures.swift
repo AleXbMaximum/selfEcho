@@ -16,13 +16,15 @@ enum DemoFixtures {
     static let whiteboardText = "阵元 128\npitch 0.2 mm\nf0 = 7.5 MHz\n周五前重测 20 mm"
 
     static func devices(alone: Bool, now: Int64) -> [Device] {
-        let this = Device(id: mac, name: names[mac]!, platform: .mac, isThis: true, online: true, behind: 0, lastSeenMs: nil)
+        let this = Device(id: mac, name: names[mac]!, platform: .mac, isThis: true, online: true,
+                          ip: "192.168.1.20", behind: 0, lastSeenMs: nil)
         guard !alone else { return [this] }
         return [
             this,
-            Device(id: pc, name: names[pc]!, platform: .windows, isThis: false, online: true, behind: 0, lastSeenMs: now),
-            Device(id: phone, name: names[phone]!, platform: .iphone, isThis: false, online: false, behind: 2,
-                   lastSeenMs: now - 50 * 60_000),
+            Device(id: pc, name: names[pc]!, platform: .windows, isThis: false, online: true,
+                   ip: "192.168.1.21", behind: 0, lastSeenMs: now),
+            Device(id: phone, name: names[phone]!, platform: .iphone, isThis: false, online: false,
+                   ip: "192.168.1.22", behind: 2, lastSeenMs: now - 50 * 60_000),
         ]
     }
 

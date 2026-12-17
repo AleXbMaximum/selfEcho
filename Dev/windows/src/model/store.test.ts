@@ -22,7 +22,7 @@ function fakeHost(commands: Partial<Commands>, subscribe?: (onEvent: (e: HostEve
 }
 
 const names: Record<string, string> = { mac: "MacBook Pro", pc: "Lab PC", phone: "iPhone" };
-const device = (id: string, isThis = false): Device => ({ id, name: names[id] ?? id, platform: "windows", isThis, online: true, behind: 0, lastSeenMs: null });
+const device = (id: string, isThis = false): Device => ({ id, name: names[id] ?? id, platform: "windows", isThis, online: true, ip: null, behind: 0, lastSeenMs: null });
 const page = (messages: Message[], asOf = 0): AsOf<Page> => ({ value: { messages, hasOlder: false }, asOf });
 
 function deferred<T>() {

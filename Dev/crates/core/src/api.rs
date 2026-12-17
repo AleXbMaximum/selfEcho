@@ -53,6 +53,8 @@ pub struct Device {
     pub platform: Platform,
     pub is_this: bool,
     pub online: bool,
+    /// This device's preferred IP, a connected peer's IP, or its last known IP while away.
+    pub ip: Option<String>,
     /// Messages it does not have yet.
     pub behind: u64,
     /// When it was last connected. `None` for this device, and for one never reached.

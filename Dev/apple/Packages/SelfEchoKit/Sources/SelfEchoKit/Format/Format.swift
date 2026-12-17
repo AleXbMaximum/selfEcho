@@ -63,6 +63,11 @@ public enum Format {
         names.formatted(.list(type: or ? .or : .and))
     }
 
+    public static func deviceIP(_ device: Device) -> String {
+        guard let ip = device.ip else { return "IP unavailable" }
+        return device.online ? ip : "Last IP \(ip)"
+    }
+
     public static func deviceStatus(_ device: Device, now: Date = Date()) -> String {
         if device.isThis { return "This device" }
         let catchUp = device.behind > 0 ? ", \(device.behind) to catch up" : ""

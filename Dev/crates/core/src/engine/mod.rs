@@ -98,6 +98,8 @@ pub struct Engine {
 #[derive(Default)]
 struct State {
     online: Option<Online>,
+    /// Device lists refresh on every receipt. Read interfaces only on open and network changes.
+    own_ip: Option<std::net::IpAddr>,
     links: HashMap<DeviceId, Link>,
     /// Each with a number, so that a dial cut short by a pause does not clear the mark of the next.
     dialing: HashMap<DeviceId, u64>,
@@ -179,7 +181,10 @@ impl Engine {
             clock,
             events: Events::start(listener),
             folder,
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                own_ip: addresses::own_ips().into_iter().next(),
+                ..State::default()
+            }),
             transfers: transfers::Transfers::default(),
             serving: activity::Serving::default(),
             pace: Mutex::default(),
@@ -269,6 +274,9 @@ impl Engine {
     }
 
     pub fn network_changed(self: &Arc<Self>) {
+        let ip = addresses::own_ips().into_iter().next();
+        self.state().own_ip = ip;
+        self.events.send(Event::Devices);
         for link in self.state().links.values() {
             let _ = link.out.send(Out::Probe);
         }

@@ -156,6 +156,11 @@ export function list(names: readonly string[], or = false, locale = "en-US") {
   return found.format(names);
 }
 
+export function deviceIP(device: Device) {
+  if (device.ip === null) return "IP unavailable";
+  return device.online ? device.ip : `Last IP ${device.ip}`;
+}
+
 export function deviceStatus(device: Device, now: number = Date.now(), calendar: Calendar = systemCalendar()) {
   if (device.isThis) return "This device";
   const catchUp = device.behind > 0 ? `, ${device.behind} to catch up` : "";

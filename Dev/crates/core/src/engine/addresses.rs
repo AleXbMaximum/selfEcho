@@ -7,7 +7,7 @@ use std::net::{IpAddr, SocketAddr};
 
 /// Where another device on the network can reach this one, best first. A private IPv4 address
 /// comes first because it is what a person can type.
-pub fn own(port: u16) -> Vec<SocketAddr> {
+pub fn own_ips() -> Vec<IpAddr> {
     let mut found: Vec<IpAddr> = match if_addrs::get_if_addrs() {
         Ok(all) => all
             .into_iter()
@@ -25,7 +25,11 @@ pub fn own(port: u16) -> Vec<SocketAddr> {
         IpAddr::V6(_) => 2,
     });
     found.dedup();
-    found.into_iter().map(|ip| SocketAddr::new(ip, port)).collect()
+    found
+}
+
+pub fn own(port: u16) -> Vec<SocketAddr> {
+    own_ips().into_iter().map(|ip| SocketAddr::new(ip, port)).collect()
 }
 
 /// `192.168.1.5` or `192.168.1.5:47651`, and the same in IPv6.

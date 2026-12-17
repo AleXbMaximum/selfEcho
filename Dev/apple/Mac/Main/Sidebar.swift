@@ -3,8 +3,7 @@ import SelfEchoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// All, then each other device. Each entry opens its conversation and takes dropped messages and
-/// files for it.
+/// This device has no direct conversation, so only All and peers are drop targets.
 struct Sidebar: View {
     let store: SelfEchoStore
     @Bindable var navigation: MainNavigation
@@ -17,10 +16,14 @@ struct Sidebar: View {
                 Label(Format.conversationTitle(nil), systemImage: "bubble.left.and.bubble.right")
                     .padding(.vertical, 4)
             }
-            if !store.otherDevices.isEmpty {
+            if !store.devices.isEmpty {
                 Section("Devices") {
-                    ForEach(store.otherDevices, id: \.id) { device in
-                        entry(.with(device: device.id)) { DeviceRow(device: device) }
+                    ForEach(store.devices, id: \.id) { device in
+                        if device.isThis {
+                            DeviceRow(device: device).selectionDisabled()
+                        } else {
+                            entry(.with(device: device.id)) { DeviceRow(device: device) }
+                        }
                     }
                 }
             }
@@ -195,13 +198,17 @@ struct DeviceRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                Text(verbatim: Format.deviceIP(device))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         } icon: {
             Image(systemName: Format.symbol(for: device.platform))
         }
         .tint(deviceColor(device.platform))
         .padding(.vertical, 4)
-        .help(device.name)
+        .help("\(device.name)\n\(Format.deviceIP(device))")
         .accessibilityElement(children: .combine)
     }
 

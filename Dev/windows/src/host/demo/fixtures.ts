@@ -13,12 +13,12 @@ const minute = 60_000;
 const day = 24 * 60 * minute;
 
 export function devices(alone: boolean, now: number): Device[] {
-  const self: Device = { id: pc, name: "Windows PC", platform: "windows", isThis: true, online: true, behind: 0, lastSeenMs: null };
+  const self: Device = { id: pc, name: "Windows PC", platform: "windows", isThis: true, online: true, ip: "192.168.1.20", behind: 0, lastSeenMs: null };
   if (alone) return [self];
   return [
     self,
-    { id: mac, name: "MacBook Pro", platform: "mac", isThis: false, online: true, behind: 0, lastSeenMs: now },
-    { id: phone, name: "iPhone", platform: "iphone", isThis: false, online: false, behind: 2, lastSeenMs: now - 50 * minute },
+    { id: mac, name: "MacBook Pro", platform: "mac", isThis: false, online: true, ip: "192.168.1.21", behind: 0, lastSeenMs: now },
+    { id: phone, name: "iPhone", platform: "iphone", isThis: false, online: false, ip: "192.168.1.22", behind: 2, lastSeenMs: now - 50 * minute },
   ];
 }
 

@@ -1,12 +1,12 @@
 import type { Conversation, Device } from "../../bindings";
 import { conversationKey, everyone, sameConversation, withDevice } from "../../model/conversation";
-import { deviceStatus } from "../../model/format";
+import { deviceIP, deviceStatus } from "../../model/format";
 import type { PageId } from "../../model/store";
 import { Icon, type IconName, PlatformIcon } from "../controls/Icon";
 import { InlineError } from "../controls/controls";
 import { useAttempt, useStore } from "../useStore";
 
-/** Ctrl and a digit open the entries in order: Ctrl+1 is All, Ctrl+2 the first device. */
+/** Ctrl and a digit open the entries in order: Ctrl+1 is All, Ctrl+2 the first peer. */
 export const entryShortcuts = 9;
 
 function NavItem({ page, icon, label }: { page: PageId; icon: IconName; label: string }) {
@@ -26,6 +26,23 @@ export function dotClass(device: Device) {
   return device.behind > 0 ? "dot dot-behind" : "dot dot-away";
 }
 
+function EntryLabel({ device, target = false }: { device: Device | null; target?: boolean }) {
+  const status = target ? "Drop to send here" : device ? deviceStatus(device) : null;
+  return (
+    <>
+      <span className="entry-icon">
+        {device ? <PlatformIcon platform={device.platform} size={20} /> : <Icon name="chat" size={20} />}
+        {device && <span className={`${dotClass(device)} entry-dot`} aria-hidden="true" />}
+      </span>
+      <span className="entry-text">
+        <span className="entry-name">{device?.name ?? "All"}</span>
+        {status !== null && <span className="entry-status">{status}</span>}
+        {device && <span className="entry-ip">{deviceIP(device)}</span>}
+      </span>
+    </>
+  );
+}
+
 /**
  * Opens its conversation, and takes what is dragged onto it: files for that device, or messages
  * from another conversation. `device` is `null` for All.
@@ -36,8 +53,6 @@ function Entry({ conversation, device, position }: { conversation: Conversation;
   const dragging = store.dragging !== null;
   const takes = dragging && store.takesDrop(conversation);
   const target = takes && store.dragOver !== null && sameConversation(store.dragOver, conversation);
-  const name = device?.name ?? "All";
-  const status = target ? "Drop to send here" : device ? deviceStatus(device) : null;
   const classes = ["entry", target ? "is-target" : "", dragging && !takes ? "refuses" : ""].filter(Boolean).join(" ");
   const shortcut = position < entryShortcuts ? ` (Ctrl+${position + 1})` : "";
   return (
@@ -46,17 +61,10 @@ function Entry({ conversation, device, position }: { conversation: Conversation;
       className={classes}
       data-conversation={conversationKey(conversation)}
       aria-current={open ? "page" : undefined}
-      title={device ? `Messages with ${name} only${shortcut}` : `Everything, to and from every device${shortcut}`}
+      title={device ? `Messages with ${device.name} only${shortcut}` : `Everything, to and from every device${shortcut}`}
       onClick={() => store.open(conversation)}
     >
-      <span className="entry-icon">
-        {device ? <PlatformIcon platform={device.platform} size={20} /> : <Icon name="chat" size={20} />}
-        {device && <span className={`${dotClass(device)} entry-dot`} aria-hidden="true" />}
-      </span>
-      <span className="entry-text">
-        <span className="entry-name">{name}</span>
-        {status !== null && <span className="entry-status">{status}</span>}
-      </span>
+      <EntryLabel device={device} target={target} />
     </button>
   );
 }
@@ -78,9 +86,10 @@ function PausedLine() {
   );
 }
 
-/** All, then each other device; this device has no entry, since it is where the window is. */
+/** Only conversations take drops and have keyboard shortcuts. */
 export function Sidebar() {
   const store = useStore();
+  const local = store.thisDevice;
   const others = store.otherDevices;
   return (
     <nav className="sidebar" aria-label="Conversations">
@@ -89,12 +98,17 @@ export function Sidebar() {
           <Entry conversation={everyone} device={null} position={0} />
         </li>
       </ul>
-      {others.length > 0 && (
+      {store.devices.length > 0 && (
         <>
           <h2 className="nav-heading" id="devices-heading">
             Devices
           </h2>
           <ul className="entries" aria-labelledby="devices-heading">
+            {local && (
+              <li className="entry" data-this-device title={local.name}>
+                <EntryLabel device={local} />
+              </li>
+            )}
             {others.map((device, index) => (
               <li key={device.id}>
                 <Entry conversation={withDevice(device.id)} device={device} position={index + 1} />

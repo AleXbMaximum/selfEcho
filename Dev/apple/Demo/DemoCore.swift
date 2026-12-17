@@ -345,7 +345,8 @@ final class DemoCore: SelfEchoProtocol {
     private func joined(name: String, code: String) throws -> Device {
         Thread.sleep(forTimeInterval: 1)
         guard code == "123456" else { throw SelfEchoError.WrongCode(message: "That code is not right. Check the six digits and try again.") }
-        let device = Device(id: "d-imac", name: name, platform: .mac, isThis: false, online: true, behind: 0, lastSeenMs: Self.now)
+        let device = Device(id: "d-imac", name: name, platform: .mac, isThis: false, online: true,
+                            ip: "192.168.1.23", behind: 0, lastSeenMs: Self.now)
         state.withLock { state in
             state.devices.append(device)
             state.nearby.removeAll { $0.id == device.id }

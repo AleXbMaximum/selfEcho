@@ -120,6 +120,7 @@ describe("devices", () => {
     name: "iPhone",
     platform: "iphone",
     isThis: false,
+    ip: null,
     online: false,
     behind: 0,
     lastSeenMs: null,

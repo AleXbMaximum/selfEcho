@@ -3,6 +3,21 @@ import SelfEchoCore
 import Testing
 
 struct FormatTests {
+    @Test func deviceIP() {
+        let cases: [(online: Bool, ip: String?, expected: String)] = [
+            (true, "192.168.1.20", "192.168.1.20"),
+            (true, "fd00::1", "fd00::1"),
+            (false, "192.168.1.21", "Last IP 192.168.1.21"),
+            (false, nil, "IP unavailable"),
+            (true, nil, "IP unavailable"),
+        ]
+        for item in cases {
+            let device = Device(id: "pc", name: "PC", platform: .windows, isThis: false,
+                                online: item.online, ip: item.ip, behind: 0, lastSeenMs: nil)
+            #expect(Format.deviceIP(device) == item.expected)
+        }
+    }
+
     @Test func activity() {
         let flow = { (files: UInt32, done: UInt64, total: UInt64) in Flow(files: files, doneBytes: done, totalBytes: total) }
         let idle = flow(0, 0, 0)
