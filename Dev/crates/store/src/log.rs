@@ -194,24 +194,31 @@ fn delete_entry(tx: &Transaction<'_>, id: EntryId) -> Result<()> {
         "DELETE FROM image_text WHERE target_author = ?1 AND target_seq = ?2",
         params![id.author.as_bytes(), id.seq],
     )?;
+    tx.execute(
+        "DELETE FROM image_markdown WHERE target_author = ?1 AND target_seq = ?2",
+        params![id.author.as_bytes(), id.seq],
+    )?;
     Ok(())
 }
 
 pub(crate) fn sweep_image_text(tx: &Transaction<'_>) -> Result<()> {
     let candidates = {
-        let mut stmt =
-            tx.prepare("SELECT author, seq, body FROM entries WHERE kind = 'image-text'")?;
+        let mut stmt = tx.prepare(
+            "SELECT author, seq, kind, body FROM entries WHERE kind IN ('image-text', 'image-markdown')",
+        )?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 EntryId { author: device_at(row, 0)?, seq: row.get(1)? },
-                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
             ))
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    for (id, body) in candidates {
-        let Some(Body::ImageText { target, .. }) = Body::decode("image-text", &body)? else {
-            continue;
+    for (id, kind, body) in candidates {
+        let target = match Body::decode(&kind, &body)? {
+            Some(Body::ImageText { target, .. } | Body::ImageMarkdown { target, .. }) => target,
+            _ => continue,
         };
         if !message_exists(tx, target)?
             && (target.seq <= have_of(tx, target.author)?
@@ -224,6 +231,10 @@ pub(crate) fn sweep_image_text(tx: &Transaction<'_>) -> Result<()> {
             delete_entry(tx, id)?;
             tx.execute(
                 "DELETE FROM image_text WHERE target_author = ?1 AND target_seq = ?2",
+                params![target.author.as_bytes(), target.seq],
+            )?;
+            tx.execute(
+                "DELETE FROM image_markdown WHERE target_author = ?1 AND target_seq = ?2",
                 params![target.author.as_bytes(), target.seq],
             )?;
         }

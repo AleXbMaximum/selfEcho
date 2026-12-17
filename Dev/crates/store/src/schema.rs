@@ -8,7 +8,7 @@ use selfecho_model::{
     id::EntryId,
 };
 
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 /// Row order everywhere state is folded: the stamp, then the entry id, which is the author before
 /// the sequence number. SQLite compares row values left to right, blobs byte by byte, which is
@@ -214,6 +214,20 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     }
     if found < 3 {
         fold_unread(&tx, &["recall"])?;
+    }
+    if found < 4 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS image_markdown (
+                target_author BLOB NOT NULL,
+                target_seq    INTEGER NOT NULL,
+                markdown      TEXT NOT NULL,
+                stamp         INTEGER NOT NULL,
+                from_author   BLOB NOT NULL,
+                from_seq      INTEGER NOT NULL,
+                PRIMARY KEY (target_author, target_seq)
+             ) WITHOUT ROWID;",
+        )?;
+        fold_unread(&tx, &["image-markdown"])?;
     }
     // PRAGMA takes no bound parameters; VERSION is a constant.
     tx.execute_batch(&format!("PRAGMA user_version = {VERSION}"))?;

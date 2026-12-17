@@ -34,7 +34,9 @@ pub(crate) fn fold(tx: &Transaction<'_>, entry: &RawEntry, body: &Body) -> Resul
     let (author, seq, at) = (entry.id.author.as_bytes(), entry.id.seq, entry.at.0);
     // A recall written by a different device can reach us before the message itself.
     let target = match body {
-        Body::ImageText { target, .. } | Body::Keep { target, .. } => Some(*target),
+        Body::ImageText { target, .. }
+        | Body::ImageMarkdown { target, .. }
+        | Body::Keep { target, .. } => Some(*target),
         _ if body.is_message() => Some(entry.id),
         _ => None,
     };
@@ -66,6 +68,18 @@ pub(crate) fn fold(tx: &Transaction<'_>, entry: &RawEntry, body: &Body) -> Resul
                 params![target.author.as_bytes(), target.seq, text, at, author, seq],
             )?;
             reindex(tx, *target)?;
+        }
+        Body::ImageMarkdown { target, markdown } => {
+            tx.execute(
+                "INSERT INTO image_markdown (target_author, target_seq, markdown, stamp, from_author, from_seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (target_author, target_seq) DO UPDATE SET
+                     markdown = excluded.markdown, stamp = excluded.stamp,
+                     from_author = excluded.from_author, from_seq = excluded.from_seq
+                 WHERE (excluded.stamp, excluded.from_author, excluded.from_seq)
+                     > (image_markdown.stamp, image_markdown.from_author, image_markdown.from_seq)",
+                params![target.author.as_bytes(), target.seq, markdown, at, author, seq],
+            )?;
         }
         Body::Keep { target, keep } => {
             tx.execute(
@@ -151,7 +165,11 @@ fn recall(tx: &Transaction<'_>, id: EntryId) -> Result<()> {
         tx.execute("DELETE FROM entries WHERE author=?1 AND seq=?2", key)?;
     }
     tx.execute("DELETE FROM keeps WHERE target_author=?1 AND target_seq=?2", key)?;
-    if tx.execute("DELETE FROM image_text WHERE target_author=?1 AND target_seq=?2", key)? != 0 {
+    let text_deleted =
+        tx.execute("DELETE FROM image_text WHERE target_author=?1 AND target_seq=?2", key)?;
+    let markdown_deleted =
+        tx.execute("DELETE FROM image_markdown WHERE target_author=?1 AND target_seq=?2", key)?;
+    if text_deleted != 0 || markdown_deleted != 0 {
         crate::log::sweep_image_text(tx)?;
     }
     Ok(())
@@ -255,6 +273,11 @@ pub(crate) fn overridden_by(tx: &Transaction<'_>, body: &Body) -> Result<Option<
         Body::Text(_) | Body::File(_) | Body::DirectText { .. } | Body::DirectFile { .. } => None,
         Body::ImageText { target, .. } => tx.query_row(
             "SELECT MAX(stamp) FROM image_text WHERE target_author = ?1 AND target_seq = ?2",
+            params![target.author.as_bytes(), target.seq],
+            |row| row.get(0),
+        )?,
+        Body::ImageMarkdown { target, .. } => tx.query_row(
+            "SELECT MAX(stamp) FROM image_markdown WHERE target_author = ?1 AND target_seq = ?2",
             params![target.author.as_bytes(), target.seq],
             |row| row.get(0),
         )?,

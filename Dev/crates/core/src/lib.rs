@@ -2,6 +2,7 @@
 
 pub mod api;
 mod engine;
+pub mod ocr_layout;
 
 #[cfg(feature = "ffi")]
 uniffi::setup_scaffolding!();

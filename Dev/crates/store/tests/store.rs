@@ -1087,3 +1087,46 @@ fn upgrading_folds_previously_unknown_recalls_and_resumes_pending_cleanup() {
     drop(upgraded);
     assert!(Store::open(&path).unwrap().pending_recalls(ME).unwrap().is_empty());
 }
+
+#[test]
+fn image_markdown_folds_migrates_expires_and_recalls_cleanly() {
+    let (dir, store) = open();
+    let path = dir.path().join("selfecho.db");
+    let target = eid(1, 1);
+    let mut unknown = lone(2, 2, &Body::ImageMarkdown { target, markdown: "# Title\n\n- A".into() });
+    unknown.entries[0].kind = "future-md".into();
+    deliver(&store, &[lone(1, 1, &image_file(7, "shot.png")), unknown]);
+    assert!(matches!(
+        store.message(ME, target).unwrap().unwrap().content,
+        Content::File { markdown: None, .. }
+    ));
+    drop(store);
+
+    // Simulate a v3 database that received "image-markdown" unread before upgrading to v4.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE image_markdown;
+             UPDATE entries SET kind = 'image-markdown' WHERE kind = 'future-md';
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    let upgraded = Store::open(&path).unwrap();
+    assert!(matches!(
+        upgraded.message(ME, target).unwrap().unwrap().content,
+        Content::File { markdown: Some(ref md), .. } if md == "# Title\n\n- A"
+    ));
+
+    // Newer LWW markdown overwrites older; recall erases both table row and log entry.
+    upgraded
+        .append(dev(1), Stamp(10), &Body::ImageMarkdown { target, markdown: "## Newer".into() })
+        .unwrap();
+    assert!(matches!(
+        upgraded.message(ME, target).unwrap().unwrap().content,
+        Content::File { markdown: Some(ref md), .. } if md == "## Newer"
+    ));
+    upgraded.apply(&lone(3, 12, &Body::Recall(target))).unwrap();
+    assert!(upgraded.message(ME, target).unwrap().is_none());
+    let author2 = upgraded.batch_after(dev(2), 0, usize::MAX).unwrap().unwrap();
+    assert!(author2.entries.is_empty());
+}

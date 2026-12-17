@@ -81,6 +81,14 @@ Only the recipient of a direct file fetches or saves it; a third device keeps th
 
 Devices tell each other which files they can serve. A file that was changed, moved or deleted since is found out when it is asked for or shown, and is then no longer offered. A file older than this device keeps files is not fetched by itself, so a new device does not download years of them.
 
+## Shortcuts, screenshots and OCR
+
+Global shortcuts and screenshot preferences belong to each device separately, because key combinations and display scales differ across operating systems. Both macOS (Carbon `RegisterEventHotKey`) and Windows (Win32 `RegisterHotKey` on the resident UI thread) register hotkeys through the operating system with zero idle polling and report registration conflicts directly.
+
+Screenshots freeze all displays at their native physical pixel resolution (ScreenCaptureKit on macOS, Per-Monitor V2 `BitBlt` on Windows) before offering region or window selection, a floating toolbar (`Send`, direct-device menu, `Copy`, instant `OCR / MD`, and quick quality switching), and encoding as either lossless RGB PNG or tunable-quality JPEG at native or 1x logical scale. On Windows the `selfecho` URI scheme serves local original images alongside videos so the viewer displays full-resolution captures once they are on disk.
+
+Text recognition runs strictly offline on-device: macOS uses Apple Vision (`RecognizeDocumentsRequest` with `RecognizeTextRequest` fallback), and Windows uses `Windows.Media.Ocr` paired with `selfecho_core::ocr_layout`. Plain text travels in `image-text` (feeding FTS5 search and compact previews) and structured GitHub-Flavored Markdown travels in `image-markdown` (schema version 4); both sweep with expiration and recall, and forwarding an image message carries its recognized text and Markdown along.
+
 ## Cleanup
 
 Nothing runs on a timer. Cleanup runs after a file arrives and on the first event of a day.

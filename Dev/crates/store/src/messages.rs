@@ -45,6 +45,8 @@ pub enum Content {
         file: SharedFile,
         /// Text read from the image, once a device has read it.
         text: Option<String>,
+        /// Structured Markdown read from the image, once a device has read it.
+        markdown: Option<String>,
     },
 }
 
@@ -60,9 +62,11 @@ pub struct Counts {
 const SELECT_MESSAGE: &str = "
     SELECT m.author, m.seq, m.at, m.text, m.file_hash, m.file_name, m.file_size,
            m.image_width, m.image_height, m.image_preview, i.text, COALESCE(k.keep, 0),
-           m.to_device, m.video_width, m.video_height, m.video_ms, m.video_poster
+           m.to_device, m.video_width, m.video_height, m.video_ms, m.video_poster,
+           im.markdown
     FROM messages m
     LEFT JOIN image_text i ON i.target_author = m.author AND i.target_seq = m.seq
+    LEFT JOIN image_markdown im ON im.target_author = m.author AND im.target_seq = m.seq
     LEFT JOIN keeps k ON k.target_author = m.author AND k.target_seq = m.seq";
 
 const NEWEST_FIRST: &str = "ORDER BY m.at DESC, m.author DESC, m.seq DESC";
@@ -96,6 +100,7 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<Message> {
                     video,
                 },
                 text: row.get(10)?,
+                markdown: row.get(17)?,
             }
         }
     };

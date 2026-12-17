@@ -151,6 +151,11 @@ pub enum Body {
         target: EntryId,
         text: String,
     },
+    /// Structured Markdown read from the image in `target`, alongside its plain text.
+    ImageMarkdown {
+        target: EntryId,
+        markdown: String,
+    },
     /// Withdraws exactly one send, even when several sends have the same content.
     Recall(EntryId),
     /// Exempts a message and its file from cleanup on every device, or ends that.
@@ -221,6 +226,7 @@ impl Body {
             Body::DirectText { .. } => "direct-text",
             Body::DirectFile { .. } => "direct-file",
             Body::ImageText { .. } => "image-text",
+            Body::ImageMarkdown { .. } => "image-markdown",
             Body::Recall(_) => "recall",
             Body::Keep { .. } => "keep",
             Body::DeviceAdded(_) => "device-added",
@@ -244,6 +250,9 @@ impl Body {
             Body::DirectText { to, text } => pack(&ToText { to: *to, text }),
             Body::DirectFile { to, file } => pack(&ToFile { to: *to, file }),
             Body::ImageText { target, text } => pack(&Targeted { target: *target, value: text }),
+            Body::ImageMarkdown { target, markdown } => {
+                pack(&Targeted { target: *target, value: markdown })
+            }
             Body::Recall(id) => pack(id),
             Body::Keep { target, keep } => pack(&Targeted { target: *target, value: keep }),
             Body::DeviceAdded(device) => pack(device),
@@ -262,6 +271,8 @@ impl Body {
             "direct-file" => unpack(bytes).map(|ToFile { to, file }| Body::DirectFile { to, file }),
             "image-text" => unpack(bytes)
                 .map(|Targeted { target, value }| Body::ImageText { target, text: value }),
+            "image-markdown" => unpack(bytes)
+                .map(|Targeted { target, value }| Body::ImageMarkdown { target, markdown: value }),
             "recall" => unpack(bytes).map(Body::Recall),
             "keep" => {
                 unpack(bytes).map(|Targeted { target, value }| Body::Keep { target, keep: value })
@@ -345,6 +356,7 @@ mod tests {
             Body::DirectText { to: DeviceId([8; 32]), text: "只给实验室".into() },
             Body::DirectFile { to: DeviceId([8; 32]), file: video },
             Body::ImageText { target, text: "Depth (mm)".into() },
+            Body::ImageMarkdown { target, markdown: "# Depth (mm)\n\n- 14.20".into() },
             Body::Recall(target),
             Body::Keep { target, keep: true },
             Body::DeviceAdded(DeviceInfo {

@@ -43,7 +43,11 @@ impl Engine {
                         self.want_if_automatic(&file, entry.at)?;
                     }
                 }
-                Some(Body::ImageText { target, .. } | Body::Keep { target, .. }) => {
+                Some(
+                    Body::ImageText { target, .. }
+                    | Body::ImageMarkdown { target, .. }
+                    | Body::Keep { target, .. },
+                ) => {
                     touched.insert(target);
                 }
                 Some(Body::DeviceAdded(device)) => devices.push(device.id),

@@ -99,6 +99,8 @@ pub struct Recipient {
     pub name: String,
 }
 
+// UniFFI exports enum fields by value, so `FileCard` cannot be boxed here.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 #[cfg_attr(
@@ -149,6 +151,8 @@ pub struct ImageInfo {
     pub preview: Vec<u8>,
     /// Text read from the image, once a device has read it.
     pub text: Option<String>,
+    /// Structured Markdown read from the image, once a device has read it.
+    pub markdown: Option<String>,
 }
 
 /// What the file is, by the one rule every device sorts by. `Image` has `image`; a `Video` has
@@ -584,6 +588,21 @@ impl SelfEcho {
 
     pub fn set_kept(&self, message: String, kept: bool) -> Result<()> {
         self.engine.set_kept(message.parse().map_err(invalid)?, kept)
+    }
+
+    /// Saves recognized plain text and/or structured Markdown for an image message and syncs it to
+    /// the group.
+    pub fn set_image_ocr(
+        &self,
+        message: String,
+        text: Option<String>,
+        markdown: Option<String>,
+    ) -> Result<()> {
+        self.engine.set_image_ocr(
+            message.parse().map_err(invalid)?,
+            text.as_deref(),
+            markdown.as_deref(),
+        )
     }
 
     pub fn removed_files(&self) -> Result<Vec<RemovedFile>> {

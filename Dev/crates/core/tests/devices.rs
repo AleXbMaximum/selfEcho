@@ -801,3 +801,54 @@ fn recall_reaches_every_connected_device_and_removes_pasted_files_at_both_ends()
         assert!(device.core().search("paste".into(), 10).unwrap().is_empty());
     }
 }
+
+#[test]
+fn image_ocr_text_and_markdown_sync_search_validate_and_forward() {
+    let (mac, pc) = pair();
+    let preview = Some(FilePreview::Image(ImagePreview {
+        width: 1200,
+        height: 800,
+        bytes: vec![0x89, 0x50, 0x4E, 0x47],
+    }));
+    let shot = mac
+        .core()
+        .send_data("Screenshot.png".into(), b"fake-png-bytes".to_vec(), preview, None)
+        .unwrap();
+    let note = mac.core().send_text("plain note".into(), None).unwrap();
+
+    // Validation gates.
+    assert!(matches!(
+        mac.core().set_image_ocr(note.id, Some("hi".into()), None),
+        Err(SelfEchoError::Invalid(_))
+    ));
+    assert!(matches!(
+        mac.core().set_image_ocr(shot.id.clone(), Some("   ".into()), Some("".into())),
+        Err(SelfEchoError::Invalid(_))
+    ));
+    assert!(matches!(
+        mac.core().set_image_ocr(shot.id.clone(), Some("a".repeat(MAX_TEXT_BYTES + 1)), None),
+        Err(SelfEchoError::Invalid(_))
+    ));
+
+    let plain = "Probe Calibration\nCH-01 14.20 PASS";
+    let markdown = "# Probe Calibration\n\n| Channel | Depth |\n| --- | --- |\n| CH-01 | 14.20 |";
+    mac.core()
+        .set_image_ocr(shot.id.clone(), Some(plain.into()), Some(markdown.into()))
+        .unwrap();
+
+    pc.until("PC receives image text and markdown", || {
+        pc.find_file("Screenshot.png").is_some_and(|card| {
+            card.image.as_ref().is_some_and(|img| {
+                img.text.as_deref() == Some(plain) && img.markdown.as_deref() == Some(markdown)
+            })
+        })
+    });
+    assert_eq!(pc.core().search("Calibration".into(), 10).unwrap().len(), 1);
+
+    // Forwarding an image inherits its OCR text and Markdown.
+    let forwarded = pc.core().forward(shot.id, Some(mac.id())).unwrap();
+    let Content::File { file } = forwarded.content else { panic!("expected file") };
+    let img = file.image.expect("expected image info");
+    assert_eq!(img.text.as_deref(), Some(plain));
+    assert_eq!(img.markdown.as_deref(), Some(markdown));
+}

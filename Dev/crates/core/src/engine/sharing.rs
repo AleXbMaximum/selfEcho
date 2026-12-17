@@ -97,7 +97,24 @@ impl Engine {
             .ok_or_else(|| SelfEchoError::NotFound("That message is no longer here.".into()))?;
         match message.content {
             Content::Text(text) => self.share(&text_body(to, text)),
-            Content::File { file, .. } => self.share(&file_body(to, file)),
+            Content::File { file, text, markdown } => {
+                let is_image = file.image.is_some();
+                let entry = self.write(&file_body(to, file))?;
+                if is_image {
+                    if let Some(text) = text {
+                        self.write(&Body::ImageText { target: entry.id, text })?;
+                    }
+                    if let Some(markdown) = markdown {
+                        self.write(&Body::ImageMarkdown { target: entry.id, markdown })?;
+                    }
+                }
+                let sent = self
+                    .views([entry.id])?
+                    .pop()
+                    .ok_or_else(|| failed("the message just sent could not be read back"))?;
+                self.events.send(Event::Added { messages: vec![sent.clone()] });
+                Ok(sent)
+            }
         }
     }
 
@@ -192,6 +209,38 @@ impl Engine {
         self.changed([message])
     }
 
+    pub fn set_image_ocr(
+        &self,
+        message: EntryId,
+        text: Option<&str>,
+        markdown: Option<&str>,
+    ) -> Result<()> {
+        let Some(existing) = self.store.message(self.me, message).map_err(failed)? else {
+            return Err(SelfEchoError::NotFound("That message is no longer here.".into()));
+        };
+        let is_image = matches!(
+            existing.content,
+            Content::File { file: SharedFile { image: Some(_), .. }, .. }
+        );
+        if !is_image {
+            return Err(SelfEchoError::Invalid(
+                "Only image messages can store recognized text.".into(),
+            ));
+        }
+        let text = normalize_ocr(text)?;
+        let markdown = normalize_ocr(markdown)?;
+        if text.is_none() && markdown.is_none() {
+            return Err(SelfEchoError::Invalid("There is no recognized text to save.".into()));
+        }
+        if let Some(text) = text {
+            self.write(&Body::ImageText { target: message, text })?;
+        }
+        if let Some(markdown) = markdown {
+            self.write(&Body::ImageMarkdown { target: message, markdown })?;
+        }
+        self.changed([message])
+    }
+
     pub fn removed_files(&self) -> Result<Vec<RemovedFile>> {
         self.store
             .removed_files(self.me)
@@ -268,6 +317,20 @@ fn file_body(to: Option<DeviceId>, file: SharedFile) -> Body {
         None => Body::File(file),
         Some(to) => Body::DirectFile { to, file },
     }
+}
+
+fn normalize_ocr(input: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = input else { return Ok(None) };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > MAX_TEXT_BYTES {
+        return Err(SelfEchoError::Invalid(
+            "The recognized text is too long to store with this image.".into(),
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
 }
 
 fn checked_preview(

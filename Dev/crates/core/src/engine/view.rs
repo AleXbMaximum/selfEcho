@@ -167,8 +167,8 @@ impl Engine {
                 at_ms: message.at.ms() as i64,
                 content: match message.content {
                     messages::Content::Text(text) => Content::Text { text },
-                    messages::Content::File { file, text } => {
-                        Content::File { file: self.card(file, text)? }
+                    messages::Content::File { file, text, markdown } => {
+                        Content::File { file: self.card(file, text, markdown)? }
                     }
                 },
                 kept: message.kept,
@@ -178,7 +178,12 @@ impl Engine {
         Ok(shown)
     }
 
-    fn card(&self, file: SharedFile, text: Option<String>) -> Result<FileCard> {
+    fn card(
+        &self,
+        file: SharedFile,
+        text: Option<String>,
+        markdown: Option<String>,
+    ) -> Result<FileCard> {
         let holders = self.store.holders(file.hash).map_err(failed)?;
         let can_get = holders.iter().any(|peer| self.is_linked(*peer));
         Ok(FileCard {
@@ -195,6 +200,7 @@ impl Engine {
                 height: image.height,
                 preview: image.preview,
                 text,
+                markdown,
             }),
             video: file.video.map(|video| VideoInfo {
                 width: video.width,
