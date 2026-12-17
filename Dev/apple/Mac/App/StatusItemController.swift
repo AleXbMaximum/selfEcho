@@ -13,9 +13,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         super.init()
         item.button?.image = NSImage(named: "SelfEchoMenu")
         item.button?.setAccessibilityLabel("selfEcho")
+        item.menu = makeMenu()
+    }
+
+    func show(_ visible: Bool) {
+        item.isVisible = visible
+    }
+
+    func makeMenu() -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
-        item.menu = menu
+        return menu
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {

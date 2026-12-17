@@ -46,6 +46,8 @@ pub fn commands() -> tauri_specta::Builder<tauri::Wry> {
             set_paused,
             start_at_login,
             set_start_at_login,
+            launchers,
+            set_launchers,
             open_folder,
             open_file,
             reveal,
@@ -347,6 +349,21 @@ pub async fn start_at_login(app: AppHandle) -> Answer<bool> {
 #[specta::specta]
 pub async fn set_start_at_login(app: AppHandle, on: bool) -> Answer<()> {
     crate::resident::set_start_at_login(&app, on)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn launchers(app: AppHandle) -> Answer<crate::launchers::Launchers> {
+    crate::launchers::locations(&app, None).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_launchers(
+    app: AppHandle,
+    locations: crate::launchers::Launchers,
+) -> Answer<crate::launchers::Launchers> {
+    crate::launchers::locations(&app, Some(locations)).await
 }
 
 #[tauri::command]

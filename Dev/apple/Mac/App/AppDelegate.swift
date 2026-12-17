@@ -10,6 +10,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var mainWindow: WindowHost?
     private var settingsWindow: WindowHost?
     private var statusItem: StatusItemController?
+    private var edgeLauncher: EdgeLauncher?
+    private var launcherKey: String {
+        if options.demo { return "DemoMacLaunchers" }
+        if let dir = options.dataDir { return "MacLaunchers.\(dir)" }
+        return "MacLaunchers"
+    }
     private var notifier: Notifier?
     private var networkWatcher: NetworkWatcher?
     private var signalSource: (any DispatchSourceSignal)?
@@ -27,16 +33,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return
         }
         #endif
+        let atLogin = launchedAtLogin
         handleTerminationSignal()
         statusItem = StatusItemController(delegate: self)
+        restoreLaunchers()
         notifier = Notifier(delegate: self)
         model.onReady = { [weak self] store in self?.connect(store) }
-        guard launchedAtLogin else {
+        guard atLogin else {
             Task { await model.open(options) }
             showMain()
             return
         }
-        windowsChanged()
         Task {
             await model.open(options)
             if model.store == nil { showMain() }
@@ -52,8 +59,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { showMain() }
-        return true
+        // The edge panel counts as a visible window even when both regular windows are closed.
+        showMain()
+        return false
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -117,11 +125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         )
         host.onClose = { [weak self] in
             self?.mainWindow = nil
-            self?.windowsChanged()
         }
         mainWindow = host
         host.present()
-        windowsChanged()
     }
 
     @objc func openSettings() {
@@ -142,22 +148,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         host.onClose = { [weak self] in
             self?.model.store?.stopInviting()
             self?.settingsWindow = nil
-            self?.windowsChanged()
         }
         settingsWindow = host
         host.present()
-        windowsChanged()
     }
 
-    /// The Dock icon shows only while a window is open.
-    private func windowsChanged() {
-        let anyOpen = mainWindow != nil || settingsWindow != nil
-        NSApp.setActivationPolicy(anyOpen ? .regular : .accessory)
-        if anyOpen {
-            // A menu bar app can get a placeholder tile when it becomes a regular app.
-            NSApp.applicationIconImage = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
-            NSApp.activate()
+    private func restoreLaunchers() {
+        var next = MacLaunchers()
+        if let data = UserDefaults.standard.data(forKey: launcherKey) {
+            do {
+                let saved = try PropertyListDecoder().decode(MacLaunchers.self, from: data)
+                guard !saved.locations.isEmpty, (0...1).contains(saved.anchor.fraction) else {
+                    throw CocoaError(.propertyListReadCorrupt)
+                }
+                next = saved
+            } catch {
+                model.launcherError = "Could not restore where selfEcho appears. Choose the locations again."
+            }
         }
+        if !applyLaunchers(next) {
+            // The app launches as an accessory. Keep its one working shortcut selectable.
+            model.launchers.set(.dock, enabled: false)
+        }
+    }
+
+    private func applyLaunchers(_ next: MacLaunchers) -> Bool {
+        let dock = next.locations.contains(.dock)
+        let policy: NSApplication.ActivationPolicy = dock ? .regular : .accessory
+        if NSApp.activationPolicy() != policy {
+            guard NSApp.setActivationPolicy(policy) else {
+                model.launcherError = "macOS could not change whether selfEcho appears in the Dock."
+                return false
+            }
+            // A menu bar app can get a placeholder tile when it becomes a regular app.
+            if dock { NSApp.applicationIconImage = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath) }
+            if let settingsWindow { settingsWindow.present() }
+        }
+        statusItem?.show(next.locations.contains(.menuBar))
+        if next.locations.contains(.screenEdge) {
+            if edgeLauncher == nil, let statusItem {
+                edgeLauncher = EdgeLauncher(delegate: self, anchor: next.anchor, menu: statusItem.makeMenu())
+            }
+        } else {
+            edgeLauncher?.remove()
+            edgeLauncher = nil
+        }
+        model.launchers = next
+        return true
+    }
+
+    func editLaunchers(_ edit: (inout MacLaunchers) -> Void) {
+        var next = model.launchers
+        edit(&next)
+        do {
+            let data = try PropertyListEncoder().encode(next)
+            model.launcherError = nil
+            if applyLaunchers(next) { UserDefaults.standard.set(data, forKey: launcherKey) }
+        } catch {
+            model.launcherError = "Could not save where selfEcho appears. \(error.localizedDescription)"
+        }
+    }
+
+    func moveLauncher(to anchor: EdgeAnchor) {
+        editLaunchers { $0.anchor = anchor }
     }
 
     lazy var actions = MacActions(delegate: self)
@@ -232,6 +285,10 @@ final class MacActions {
 
     init(delegate: AppDelegate) {
         self.delegate = delegate
+    }
+
+    func setLauncher(_ location: MacLaunchers.Location, enabled: Bool) {
+        delegate?.editLaunchers { $0.set(location, enabled: enabled) }
     }
 
     func addDevice() {

@@ -39,6 +39,7 @@ final class WindowHost: NSObject, NSWindowDelegate {
     }
 
     func present() {
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }

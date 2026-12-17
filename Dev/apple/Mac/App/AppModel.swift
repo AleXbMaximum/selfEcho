@@ -40,6 +40,8 @@ final class AppModel {
 
     private(set) var phase: Phase = .opening
     let navigation = MainNavigation()
+    var launchers = MacLaunchers()
+    var launcherError: String?
     /// Called once the store exists, before it reads anything or applies an event.
     @ObservationIgnored var onReady: ((SelfEchoStore) -> Void)?
 

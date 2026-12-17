@@ -46,19 +46,20 @@ impl Launch {
         self.data_dir.is_none()
     }
 
+    /// Beside WebView2's data, so the uninstaller's "Delete app data" takes all of it.
+    /// A per-user install puts the program itself in %LOCALAPPDATA%\selfEcho.
+    pub fn data_dir(&self, app: &AppHandle) -> Result<PathBuf, String> {
+        if let Some(dir) = &self.data_dir {
+            return Ok(dir.into());
+        }
+        app.path()
+            .app_local_data_dir()
+            .map_err(|e| format!("Could not find the folder for app data: {e}"))
+    }
+
     pub fn setup(&self, app: &AppHandle) -> Result<Setup, String> {
         let paths = app.path();
-        let data_dir = match &self.data_dir {
-            Some(dir) => dir.clone(),
-            // Named by the identifier, beside WebView2's data, so the uninstaller's "Delete app
-            // data" takes all of it. Not `%LOCALAPPDATA%\selfEcho`, where a per-user install puts
-            // the program.
-            None => text(
-                paths
-                    .app_local_data_dir()
-                    .map_err(|e| format!("Could not find the folder for app data: {e}"))?,
-            )?,
-        };
+        let data_dir = text(self.data_dir(app)?)?;
         let folder = match &self.folder {
             Some(folder) => folder.clone(),
             None => {

@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
-import type { DeviceSettings } from "../../bindings";
+import type { DeviceSettings, Launchers } from "../../bindings";
 import { moment, platformName, size } from "../../model/format";
 import { userText } from "../../model/userText";
 import { type Choice, FileName, InlineError, ProgressBar, Select, Spinner, Switch } from "../controls/controls";
@@ -69,6 +69,7 @@ export function SettingsPage() {
     <div className="settings">
       <div className="settings-column">
         <ThisDevice settings={settings} />
+        {store.host.info.platform === "windows" && <LauncherSettings />}
         <Cleanup settings={settings} />
         <DevicesSection />
         <p className="settings-version">selfEcho {store.host.info.version}</p>
@@ -182,6 +183,57 @@ function ThisDevice({ settings }: { settings: DeviceSettings }) {
           <Switch checked={atLogin} label={platform === "mac" ? "Start at login" : "Start with Windows"} onChange={setLogin} />
         )}
       </Row>
+    </section>
+  );
+}
+
+function LauncherSettings() {
+  const { commands } = useStore().host;
+  const [locations, setLocations] = useState<Launchers | null>(null);
+  const [saving, setSaving] = useState(false);
+  const { attempt, error } = useAttempt();
+
+  useEffect(() => {
+    attempt(async () => setLocations(await commands.launchers()));
+  }, [commands, attempt]);
+
+  const change = (next: Launchers) => {
+    setSaving(true);
+    attempt(async () => {
+      try {
+        setLocations(await commands.setLaunchers(next));
+      } finally {
+        setSaving(false);
+      }
+    });
+  };
+
+  return (
+    <section className="settings-section" aria-labelledby="launchers">
+      <h2 id="launchers">Show selfEcho in one or more places</h2>
+      <InlineError text={error} />
+      {locations === null ? (
+        error === null && <Spinner label="Reading shortcuts" />
+      ) : (
+        <>
+          <Row title="Taskbar" description="Show selfEcho on the taskbar even when the window is closed.">
+            <Switch
+              label="Taskbar"
+              checked={locations.taskbar}
+              disabled={saving || !locations.edge}
+              onChange={(taskbar) => change({ ...locations, taskbar })}
+            />
+          </Row>
+          <Row title="Screen edge" description="Drag the icon to any screen edge. It stays half hidden until you hover over it.">
+            <Switch
+              label="Screen edge"
+              checked={locations.edge}
+              disabled={saving || !locations.taskbar}
+              onChange={(edge) => change({ ...locations, edge })}
+            />
+          </Row>
+        </>
+      )}
     </section>
   );
 }

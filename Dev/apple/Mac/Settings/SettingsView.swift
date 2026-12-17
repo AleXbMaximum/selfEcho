@@ -13,7 +13,7 @@ struct SettingsWindowRoot: View {
         Group {
             if let store = model.store {
                 HStack(spacing: 0) {
-                    DeviceSettingsForm(store: store)
+                    DeviceSettingsForm(store: store, model: model, actions: actions)
                         .frame(minWidth: 520, maxWidth: .infinity)
                     Divider()
                     PairingPane(store: store, startsInviting: startsInviting)
@@ -28,9 +28,11 @@ struct SettingsWindowRoot: View {
     }
 }
 
-/// This device's settings. Each change goes to the core at once; what it accepts is read back.
+/// Login and shortcut preferences belong to this Mac. The core owns the other settings.
 struct DeviceSettingsForm: View {
     let store: SelfEchoStore
+    let model: AppModel
+    let actions: MacActions
     @State private var name = ""
     @State private var error: String?
     @State private var loginError: String?
@@ -73,6 +75,23 @@ struct DeviceSettingsForm: View {
                         Text("Start at login")
                         Text(loginError ?? "Messages still arrive and notify while the window is closed.")
                             .foregroundStyle(loginError == nil ? Color.secondary : Color.red)
+                    }
+                }
+                Section {
+                    HStack(spacing: 20) {
+                        launcher(.dock, "Dock")
+                        launcher(.menuBar, "Menu bar")
+                        launcher(.screenEdge, "Screen edge")
+                    }
+                    .toggleStyle(.checkbox)
+                    if let error = model.launcherError {
+                        Text(error).foregroundStyle(.red)
+                    }
+                } header: {
+                    Text("Show selfEcho in one or more places")
+                } footer: {
+                    if model.launchers.locations.contains(.screenEdge) {
+                        Text("Drag the icon to any screen edge. Click to open selfEcho or right-click for the menu.")
                     }
                 }
                 Section {
@@ -142,6 +161,14 @@ struct DeviceSettingsForm: View {
         } else {
             ProgressView()
         }
+    }
+
+    private func launcher(_ location: MacLaunchers.Location, _ title: String) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { model.launchers.locations.contains(location) },
+            set: { actions.setLauncher(location, enabled: $0) }
+        ))
+        .disabled(!model.launchers.canToggle(location))
     }
 
     private var removedSummary: String {

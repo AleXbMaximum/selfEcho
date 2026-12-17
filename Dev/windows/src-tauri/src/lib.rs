@@ -7,6 +7,7 @@ mod files;
 mod firewall;
 mod ipc;
 mod launch;
+mod launchers;
 mod logfile;
 mod media;
 mod notifier;
@@ -51,6 +52,8 @@ pub fn run() {
             commands.mount_events(app);
             let handle = app.handle().clone();
             resident::start(&handle)?;
+            #[cfg(windows)]
+            launchers::start(&handle, launch.data_dir(&handle)?, launch.at_login)?;
             // Before the device opens: one that fails opens the window unless it exists.
             if !launch.at_login {
                 resident::show_main(&handle)?;

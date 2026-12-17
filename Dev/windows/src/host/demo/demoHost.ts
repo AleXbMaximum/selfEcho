@@ -81,6 +81,7 @@ export async function demoHost(query: URLSearchParams): Promise<Host> {
   };
   let paused = mode === "paused";
   let atLogin = true;
+  let locations = { taskbar: true, edge: false };
   let firewall: Firewall = (mode !== null && firewalls[mode]) || { kind: "open" };
   let phase: Phase =
     mode === "opening"
@@ -359,6 +360,13 @@ export async function demoHost(query: URLSearchParams): Promise<Host> {
       later(() => {
         paused = next;
         return paused;
+      }),
+    launchers: () => later(() => locations),
+    setLaunchers: (next) =>
+      later(() => {
+        if (!next.taskbar && !next.edge) throw new Error("Choose at least one place to show selfEcho.");
+        locations = next;
+        return locations;
       }),
     startAtLogin: () => later(() => atLogin),
     setStartAtLogin: (on) =>

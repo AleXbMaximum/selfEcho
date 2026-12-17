@@ -57,6 +57,8 @@ export const commands = {
 	setPaused: (paused: boolean) => __TAURI_INVOKE<boolean>("set_paused", { paused }),
 	startAtLogin: () => __TAURI_INVOKE<boolean>("start_at_login"),
 	setStartAtLogin: (on: boolean) => __TAURI_INVOKE<null>("set_start_at_login", { on }),
+	launchers: () => __TAURI_INVOKE<Launchers>("launchers"),
+	setLaunchers: (locations: Launchers) => __TAURI_INVOKE<Launchers>("set_launchers", { locations }),
 	openFolder: () => __TAURI_INVOKE<null>("open_folder"),
 	/**
 	 *  Opens a file in the app Windows uses for it. One that is no longer there fails with a sentence
@@ -275,6 +277,11 @@ export type InvitationView = {
 	 *  (a `viewBox`, no size) and draws the dark modules in `currentColor` on nothing.
 	 */
 	qrSvg: string,
+};
+
+export type Launchers = {
+	taskbar: boolean,
+	edge: boolean,
 };
 
 export type Message = {

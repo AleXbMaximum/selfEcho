@@ -88,7 +88,7 @@ enum SnapshotRenderer {
             try? full.invite()
             for width in [960, 860] {
                 let settings = HStack(spacing: 0) {
-                    DeviceSettingsForm(store: full).frame(minWidth: 520, maxWidth: .infinity)
+                    DeviceSettingsForm(store: full, model: delegate.model, actions: actions).frame(minWidth: 520, maxWidth: .infinity)
                     Divider()
                     PairingPane(store: full, startsInviting: false).frame(width: 340)
                 }

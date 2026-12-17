@@ -177,6 +177,8 @@ pub fn show_main(app: &AppHandle) -> tauri::Result<()> {
         }
         None => builder.inner_size(1000.0, 720.0).center().build()?,
     };
+    #[cfg(windows)]
+    crate::launchers::main_changed(app, true)?;
     window.set_focus()?;
     let handle = app.clone();
     window.on_window_event(move |event| match event {
@@ -191,6 +193,12 @@ pub fn show_main(app: &AppHandle) -> tauri::Result<()> {
         WindowEvent::Destroyed => {
             handle.state::<Resident>().window_focused.store(false, Ordering::SeqCst);
             handle.state::<Shared>().window_closed();
+            #[cfg(windows)]
+            if !handle.state::<Resident>().quitting.load(Ordering::SeqCst) {
+                if let Err(error) = crate::launchers::main_changed(&handle, false) {
+                    problem(&handle, format!("Could not restore the taskbar icon. {error}"));
+                }
+            }
         }
         _ => {}
     });
@@ -409,7 +417,7 @@ where
     });
 }
 
-fn quit(app: &AppHandle) {
+pub(crate) fn quit(app: &AppHandle) {
     if app.state::<Resident>().quitting.swap(true, Ordering::SeqCst) {
         return;
     }

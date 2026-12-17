@@ -19,6 +19,8 @@ A shell shows what the core reports and passes on what the user does; rules live
 
 On Windows the Rust host in `windows/src-tauri` owns the core, the notification-area icon, notifications and the network-change callbacks. Closing the window destroys its WebView, so only the host stays resident; previews reach the page through the `selfecho` URI scheme rather than inside messages. `src/bindings.ts` is generated from the host's commands and the core's `tauri` feature, which derives `serde` and `specta` for the API types.
 
+Each desktop keeps its own shortcuts. The Mac offers the Dock, the menu bar and a screen edge. Windows offers the taskbar and a screen edge, with the notification area menu always available. At least one shortcut stays selected. The edge icon uses a native window cropped to half the icon until the pointer enters it, so the other half never covers a neighboring display. When the Windows chat window closes, a minimized native window keeps the selected taskbar shortcut available without keeping WebView2 alive.
+
 Windows DNS-SD (`discovery/src/windows.rs`) does not pass on a record that changes later, so a Windows device learns that a peer is showing a code only when it resolves that peer again. Its join page therefore lists every nearby device, those known to be showing a code first.
 
 ## Identity and trust
