@@ -11,24 +11,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var settingsWindow: WindowHost?
     private var statusItem: StatusItemController?
     private var edgeLauncher: EdgeLauncher?
-    private var launcherKey: String {
-        if options.demo { return "DemoMacLaunchers" }
-        if let dir = options.dataDir { return "MacLaunchers.\(dir)" }
-        return "MacLaunchers"
-    }
-    private var shortcutKey: String {
-        if options.demo { return "DemoMacShortcuts" }
-        if let dir = options.dataDir { return "MacShortcuts.\(dir)" }
-        return "MacShortcuts"
-    }
-    private var screenshotKey: String {
-        if options.demo { return "DemoMacScreenshotSettings" }
-        if let dir = options.dataDir { return "MacScreenshotSettings.\(dir)" }
-        return "MacScreenshotSettings"
-    }
+    private let preferences: DevicePreferences
     private var hotKeys: GlobalHotKeys?
-    private var captureOverlay: CaptureOverlayController?
-    private var isCapturing = false
+    /// The main menu's items for the actions that have a global shortcut.
+    private var shortcutItems: [ShortcutAction: NSMenuItem] = [:]
+    private(set) lazy var screenshots = ScreenshotCoordinator(
+        model: model, preferences: preferences, showMain: { [weak self] in self?.showMain() }
+    )
     private var notifier: Notifier?
     private var networkWatcher: NetworkWatcher?
     private var signalSource: (any DispatchSourceSignal)?
@@ -36,10 +25,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     init(options: LaunchOptions) {
         self.options = options
+        preferences = DevicePreferences(options: options)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.mainMenu = MainMenu.make(delegate: self)
+        let menu = MainMenu.make(delegate: self)
+        NSApp.mainMenu = menu.bar
+        shortcutItems = menu.shortcutItems
         #if DEBUG
         if let directory = options.snapshotDir {
             Task { await SnapshotRenderer.run(into: directory) }
@@ -50,7 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         handleTerminationSignal()
         statusItem = StatusItemController(delegate: self)
         restoreLaunchers()
-        restoreShortcutsAndScreenshotSettings()
+        restoreShortcuts()
+        screenshots.restoreSettings()
         notifier = Notifier(delegate: self)
         model.onReady = { [weak self] store in self?.connect(store) }
         guard atLogin else {
@@ -157,209 +150,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         showMain()
     }
 
-    private func restoreShortcutsAndScreenshotSettings() {
-        if let data = UserDefaults.standard.data(forKey: shortcutKey),
-           let saved = try? PropertyListDecoder().decode(ShortcutPreferences.self, from: data),
-           let valid = try? saved.validated() {
-            model.shortcuts = valid
-        }
-        if let data = UserDefaults.standard.data(forKey: screenshotKey),
-           let saved = try? PropertyListDecoder().decode(ScreenshotSettings.self, from: data) {
-            model.screenshotSettings = saved
-        }
-        let manager = GlobalHotKeys { [weak self] action in
-            switch action {
-            case .toggleWindow:
-                self?.toggleMain()
-            case .captureScreenshot:
-                self?.captureScreenshot()
+    private func restoreShortcuts() {
+        do {
+            hotKeys = try GlobalHotKeys { [weak self] action in
+                switch action {
+                case .toggleWindow: self?.toggleMain()
+                case .captureScreenshot: self?.captureScreenshot()
+                }
             }
+        } catch {
+            model.shortcutsError = userMessage(for: error)
         }
-        hotKeys = manager
-        model.shortcutErrors = manager.apply(model.shortcuts)
+        do {
+            if let saved = try preferences.load(.shortcuts) {
+                model.shortcuts = try saved.validated()
+            }
+        } catch {
+            model.shortcutsError = "The saved shortcuts could not be used, so the defaults are back. \(userMessage(for: error))"
+        }
+        model.shortcutErrors = hotKeys?.apply(model.shortcuts) ?? [:]
+        showShortcutsInMenus()
     }
 
-    func updateShortcuts(_ edit: (inout ShortcutPreferences) -> Void) {
-        var next = model.shortcuts
-        edit(&next)
-        let errors = hotKeys?.apply(next) ?? [:]
-        model.shortcutErrors = errors
-        if errors.isEmpty {
-            model.shortcuts = next
-            if let data = try? PropertyListEncoder().encode(next) {
-                UserDefaults.standard.set(data, forKey: shortcutKey)
-            }
-        } else {
-            // Keep the previous valid shortcuts registered so a conflicting combo never disables working ones.
-            _ = hotKeys?.apply(model.shortcuts)
+    func setShortcut(_ action: ShortcutAction, to key: ShortcutKey?) {
+        do {
+            apply(try model.shortcuts.setting(action, to: key))
+        } catch {
+            model.shortcutErrors[action] = error.reason
         }
     }
 
+    func resetShortcuts() {
+        apply(.defaults)
+    }
+
+    /// A shortcut macOS refuses leaves every shortcut as it was.
+    private func apply(_ next: ShortcutPreferences) {
+        if let hotKeys {
+            let errors = hotKeys.apply(next)
+            guard errors.isEmpty else {
+                model.shortcutErrors = hotKeys.apply(model.shortcuts).merging(errors) { _, refused in refused }
+                return
+            }
+        }
+        model.shortcuts = next
+        model.shortcutErrors = [:]
+        showShortcutsInMenus()
+        do {
+            try preferences.save(next, as: .shortcuts)
+            model.shortcutsError = nil
+        } catch {
+            model.shortcutsError = "Could not save the shortcuts. \(error.localizedDescription)"
+        }
+    }
+
+    private func showShortcutsInMenus() {
+        for (action, item) in shortcutItems {
+            item.show(model.shortcuts[action])
+        }
+    }
+
+    /// The Settings window records a combination selfEcho itself uses only while its shortcuts
+    /// are off.
     func setRecordingShortcut(_ recording: Bool) {
-        hotKeys?.setSuspended(recording)
-    }
-
-    func updateScreenshotSettings(_ edit: (inout ScreenshotSettings) -> Void) {
-        var next = model.screenshotSettings
-        edit(&next)
-        guard next != model.screenshotSettings else { return }
-        model.screenshotSettings = next
-        if let data = try? PropertyListEncoder().encode(next) {
-            UserDefaults.standard.set(data, forKey: screenshotKey)
+        guard let hotKeys else { return }
+        if recording {
+            hotKeys.suspend()
+        } else {
+            model.shortcutErrors = hotKeys.resume()
         }
     }
 
     @objc func captureScreenshot() {
-        guard !isCapturing, captureOverlay == nil else { return }
-        guard let store = model.store else {
-            showMain()
-            return
-        }
-        isCapturing = true
-        let settings = model.screenshotSettings
-        let devices = store.devices
-        let defaultConversation = store.timeline.conversation
-        Task { [weak self] in
-            guard let self else { return }
-            defer { self.isCapturing = false }
-            do {
-                let captures = try await ScreenCaptureSession.captureAllDisplays()
-                let overlay = CaptureOverlayController(
-                    captures: captures,
-                    settings: settings,
-                    devices: devices,
-                    defaultConversation: defaultConversation,
-                    onSendImage: { [weak delegate = self] image, scale, cfg, conversation, cachedOCR in
-                        delegate?.sendCapturedScreenshot(image, backingScale: scale, settings: cfg, to: conversation, cachedOCR: cachedOCR)
-                    },
-                    onSendText: { [weak delegate = self] text, conversation in
-                        delegate?.sendRecognizedText(text, to: conversation)
-                    },
-                    onCopyImage: { [weak delegate = self] image, scale, cfg in
-                        delegate?.copyCapturedScreenshot(image, backingScale: scale, settings: cfg)
-                    },
-                    onCopyText: { [weak delegate = self] text in
-                        delegate?.actions.copy(text)
-                    },
-                    onSettingsChanged: { [weak delegate = self] updated in
-                        delegate?.updateScreenshotSettings { $0 = updated }
-                    },
-                    onDismiss: { [weak delegate = self] in
-                        delegate?.captureOverlay = nil
-                    }
-                )
-                self.captureOverlay = overlay
-                overlay.show()
-            } catch let error as ScreenCaptureError where error == .permissionDenied {
-                store.report(error.localizedDescription)
-                self.showMain()
-                ScreenCaptureSession.openScreenRecordingSettings()
-            } catch {
-                store.report(userMessage(for: error))
-                self.showMain()
-            }
-        }
-    }
-
-    private func sendCapturedScreenshot(
-        _ image: CGImage,
-        backingScale: CGFloat,
-        settings: ScreenshotSettings,
-        to conversation: Conversation,
-        cachedOCR: OCRResult?
-    ) {
-        guard let store = model.store else { return }
-        Task {
-            do {
-                let encoded = try await Task.detached {
-                    try ScreenshotEncoder.encode(image, backingScale: backingScale, settings: settings)
-                }.value
-                let name = ScreenshotEncoder.filename(extension: encoded.fileExtension)
-                let sent = try await store.sendData(named: name, encoded.data, to: conversation)
-                if let cachedOCR {
-                    try? await store.setImageOcr(sent.id, text: cachedOCR.text, markdown: cachedOCR.markdown)
-                } else if settings.autoOcrScreenshots {
-                    self.runBackgroundOCR(for: sent.id, cgImage: image, store: store)
-                }
-            } catch {
-                store.report(userMessage(for: error))
-            }
-        }
-    }
-
-    private func copyCapturedScreenshot(_ image: CGImage, backingScale: CGFloat, settings: ScreenshotSettings) {
-        Task {
-            do {
-                let encoded = try await Task.detached {
-                    try ScreenshotEncoder.encode(image, backingScale: backingScale, settings: settings)
-                }.value
-                let primaryType: NSPasteboard.PasteboardType = settings.isLossless
-                    ? .png
-                    : NSPasteboard.PasteboardType("public.jpeg")
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                if let tiff = NSImage(data: encoded.data)?.tiffRepresentation {
-                    pb.declareTypes([primaryType, .tiff], owner: nil)
-                    pb.setData(encoded.data, forType: primaryType)
-                    pb.setData(tiff, forType: .tiff)
-                } else {
-                    pb.declareTypes([primaryType], owner: nil)
-                    pb.setData(encoded.data, forType: primaryType)
-                }
-            } catch {
-                model.store?.report(userMessage(for: error))
-            }
-        }
-    }
-
-    func sendRecognizedText(_ text: String, to conversation: Conversation) {
-        guard let store = model.store else { return }
-        do {
-            try store.sendText(text, to: conversation)
-        } catch {
-            store.report(userMessage(for: error))
-        }
-    }
-
-    func recognizeImageMessage(_ message: Message) {
-        guard let store = model.store,
-              case .file(let file) = message.content,
-              file.image != nil,
-              case .yes(let path) = file.here
-        else { return }
-        let url = URL(filePath: path)
-        Task {
-            do {
-                let result = try await Task.detached {
-                    try await VisionRecognizer.recognize(fileAt: url)
-                }.value
-                guard let result else {
-                    store.report("No text was detected in \(file.name).")
-                    return
-                }
-                try await store.setImageOcr(message.id, text: result.text, markdown: result.markdown)
-            } catch {
-                store.report(userMessage(for: error))
-            }
-        }
-    }
-
-    func runBackgroundOCR(for messageID: String, cgImage: CGImage, store: SelfEchoStore) {
-        Task {
-            guard let result = try? await Task.detached(priority: .utility, operation: {
-                try await VisionRecognizer.recognize(cgImage: cgImage)
-            }).value else { return }
-            try? await store.setImageOcr(messageID, text: result.text, markdown: result.markdown)
-        }
-    }
-
-    func runBackgroundOCR(for messageID: String, data: Data, store: SelfEchoStore) {
-        Task {
-            guard let result = try? await Task.detached(priority: .utility, operation: {
-                try await VisionRecognizer.recognize(data: data)
-            }).value else { return }
-            try? await store.setImageOcr(messageID, text: result.text, markdown: result.markdown)
-        }
+        screenshots.capture()
     }
 
     @objc func openSettings() {
@@ -387,20 +250,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func restoreLaunchers() {
         var next = MacLaunchers()
-        if let data = UserDefaults.standard.data(forKey: launcherKey) {
-            do {
-                let saved = try PropertyListDecoder().decode(MacLaunchers.self, from: data)
+        do {
+            if let saved = try preferences.load(.launchers) {
                 guard !saved.locations.isEmpty, (0...1).contains(saved.anchor.fraction) else {
                     throw CocoaError(.propertyListReadCorrupt)
                 }
                 next = saved
-            } catch {
-                model.launcherError = "Could not restore where selfEcho appears. Choose the locations again."
             }
+        } catch {
+            model.launcherError = "Could not restore where selfEcho appears. Choose the locations again."
         }
         if !applyLaunchers(next) {
-            // The app launches as an accessory. Keep its one working shortcut selectable.
-            model.launchers.set(.dock, enabled: false)
+            // The app launches as an accessory, so without the Dock it still needs a way in.
+            var reachable = next
+            if reachable.locations == [.dock] { reachable.set(.menuBar, enabled: true) }
+            reachable.set(.dock, enabled: false)
+            _ = applyLaunchers(reachable)
         }
     }
 
@@ -432,10 +297,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func editLaunchers(_ edit: (inout MacLaunchers) -> Void) {
         var next = model.launchers
         edit(&next)
+        model.launcherError = nil
+        guard applyLaunchers(next) else { return }
         do {
-            let data = try PropertyListEncoder().encode(next)
-            model.launcherError = nil
-            if applyLaunchers(next) { UserDefaults.standard.set(data, forKey: launcherKey) }
+            try preferences.save(next, as: .launchers)
         } catch {
             model.launcherError = "Could not save where selfEcho appears. \(error.localizedDescription)"
         }
@@ -461,18 +326,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func sendClipboardToAll() { sendContents(to: .all) }
 
     private func sendContents(to conversation: Conversation) {
-        guard let store = model.store else { return }
         let contents = Pasteboard.read(.general)
-        let autoOCR = model.screenshotSettings.autoOcrPastedImages
         Task {
             do {
-                if let sent = try await Pasteboard.send(contents, with: store, to: conversation),
-                   autoOCR, case .image(let data) = contents {
-                    self.runBackgroundOCR(for: sent.id, data: data, store: store)
-                }
+                try await sendPasteboard(contents, to: conversation)
             } catch {
                 actions.report(userMessage(for: error))
             }
+        }
+    }
+
+    /// Sends what a paste or the clipboard holds, and finds the text in a pasted image when the
+    /// screenshot settings ask for it.
+    func sendPasteboard(_ contents: PasteboardContents, to conversation: Conversation) async throws {
+        guard let store = model.store else { return }
+        let sent = try await Pasteboard.send(contents, with: store, to: conversation)
+        if let sent, model.screenshotSettings.autoOcrPastedImages, case .image(let data) = contents {
+            screenshots.recognizeInBackground(sent.id, from: .data(data))
         }
     }
 
@@ -533,30 +403,36 @@ final class MacActions {
 
     func captureScreenshot() { delegate?.captureScreenshot() }
 
-    func updateShortcuts(_ edit: (inout ShortcutPreferences) -> Void) {
-        delegate?.updateShortcuts(edit)
+    func setShortcut(_ action: ShortcutAction, to key: ShortcutKey?) {
+        delegate?.setShortcut(action, to: key)
+    }
+
+    func resetShortcuts() {
+        delegate?.resetShortcuts()
     }
 
     func setRecordingShortcut(_ recording: Bool) {
         delegate?.setRecordingShortcut(recording)
     }
 
-    func updateScreenshotSettings(_ edit: (inout ScreenshotSettings) -> Void) {
-        delegate?.updateScreenshotSettings(edit)
+    func updateScreenshotSettings(_ edit: (inout ScreenshotSettings) throws -> Void) {
+        delegate?.screenshots.updateSettings(edit)
     }
 
     func recognizeText(_ message: Message) {
-        delegate?.recognizeImageMessage(message)
+        delegate?.screenshots.recognize(message)
+    }
+
+    func isRecognizing(_ messageID: String) -> Bool {
+        delegate?.model.recognizing.contains(messageID) == true
     }
 
     func sendText(_ text: String, to conversation: Conversation) {
-        delegate?.sendRecognizedText(text, to: conversation)
+        delegate?.screenshots.sendText(text, to: conversation)
     }
 
-    func autoRecognizePasted(_ messageID: String, data: Data) {
-        guard let delegate, delegate.model.screenshotSettings.autoOcrPastedImages,
-              let store = delegate.model.store else { return }
-        delegate.runBackgroundOCR(for: messageID, data: data, store: store)
+    func sendPasteboard(_ contents: PasteboardContents, to conversation: Conversation) async throws {
+        try await delegate?.sendPasteboard(contents, to: conversation)
     }
 
     func setLauncher(_ location: MacLaunchers.Location, enabled: Bool) {

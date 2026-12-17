@@ -8,7 +8,9 @@ enum MainMenu {
     /// The View menu's items, by their tags.
     static let filters: [Filter] = [.everything, .images, .videos, .pdfs, .otherFiles]
 
-    static func make(delegate: AppDelegate) -> NSMenu {
+    /// The menu bar, and its items for the actions that have a global shortcut, which show
+    /// whatever shortcut is set.
+    static func make(delegate: AppDelegate) -> (bar: NSMenu, shortcutItems: [ShortcutAction: NSMenuItem]) {
         let main = NSMenu()
 
         let app = NSMenu(title: "selfEcho")
@@ -25,7 +27,8 @@ enum MainMenu {
         add(app, to: main)
 
         let file = NSMenu(title: "File")
-        file.addItem(item("Capture screenshot", #selector(AppDelegate.captureScreenshot), "a", delegate, [.command, .option]))
+        let capture = item("Capture screenshot", #selector(AppDelegate.captureScreenshot), "", delegate, [])
+        file.addItem(capture)
         file.addItem(item("Send files…", #selector(AppDelegate.attachFiles), "o", delegate))
         file.addItem(item("Send clipboard", #selector(AppDelegate.sendClipboard), "v", delegate, [.command, .option]))
         file.addItem(item("Open folder", #selector(AppDelegate.openFolder), "", delegate))
@@ -58,10 +61,11 @@ enum MainMenu {
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         window.addItem(.separator())
-        window.addItem(item("selfEcho", #selector(AppDelegate.showMain), "l", delegate, [.command, .option]))
+        let open = item("selfEcho", #selector(AppDelegate.showMain), "", delegate, [])
+        window.addItem(open)
         add(window, to: main)
         NSApp.windowsMenu = window
-        return main
+        return (main, [.toggleWindow: open, .captureScreenshot: capture])
     }
 
     static func item(
@@ -78,5 +82,12 @@ enum MainMenu {
         let holder = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
         holder.submenu = menu
         main.addItem(holder)
+    }
+}
+
+extension NSMenuItem {
+    @MainActor func show(_ shortcut: ShortcutKey?) {
+        keyEquivalent = shortcut?.menuKeyEquivalent ?? ""
+        keyEquivalentModifierMask = shortcut?.cocoaModifiers ?? []
     }
 }

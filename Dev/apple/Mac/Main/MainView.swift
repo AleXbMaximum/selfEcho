@@ -70,7 +70,7 @@ struct MainView: View {
             MediaPreviewSheet(message: message, store: store)
         }
         .sheet(item: $inspecting) { message in
-            ImageInspectorSheet(messageID: message.id, store: store, actions: actions)
+            ImageInspectorSheet(opened: message, store: store, actions: actions)
         }
         .sheet(item: $playing) { video in
             VideoPlayerSheet(video: video)
@@ -98,7 +98,6 @@ struct MainView: View {
         Group {
             if !navigation.search.isEmpty {
                 SearchResultsView(store: store, words: navigation.search)
-                    .id(store.expirationRevision)
             } else {
                 ChatView(store: store, navigation: navigation, actions: actions)
             }

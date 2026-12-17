@@ -181,6 +181,13 @@ final class DemoCore: SelfEchoProtocol {
         return Array(found.reversed().prefix(Int(limit)))
     }
 
+    func message(id: String) throws -> Message {
+        guard let message = state.withLock({ $0.messages.first { $0.id == id } }) else {
+            throw SelfEchoError.NotFound(message: "That message is no longer here.")
+        }
+        return message
+    }
+
     func preview(message id: String) throws -> Data {
         guard let message = state.withLock({ $0.messages.first { $0.id == id } }) else {
             throw SelfEchoError.NotFound(message: "That message is no longer here.")

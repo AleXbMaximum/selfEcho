@@ -1,4 +1,5 @@
 import AppKit
+import SelfEchoKit
 
 /// The menu bar item. Its menu is built when it opens, so nothing runs while it is closed.
 @MainActor
@@ -27,23 +28,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let delegate else { return }
         menu.removeAllItems()
-        let toggle = delegate.model.shortcuts.toggleWindow
-        menu.addItem(MainMenu.item(
-            "Open selfEcho",
-            #selector(AppDelegate.showMain),
-            toggle?.menuKeyEquivalent ?? "",
-            delegate,
-            toggle?.cocoaModifiers ?? []
-        ))
+        let open = MainMenu.item("Open selfEcho", #selector(AppDelegate.showMain), "", delegate, [])
+        open.show(delegate.model.shortcuts[.toggleWindow])
+        menu.addItem(open)
         let ready = delegate.model.store != nil
-        let captureShortcut = delegate.model.shortcuts.captureScreenshot
-        let capture = MainMenu.item(
-            "Capture screenshot",
-            #selector(AppDelegate.captureScreenshot),
-            captureShortcut?.menuKeyEquivalent ?? "",
-            delegate,
-            captureShortcut?.cocoaModifiers ?? []
-        )
+        let capture = MainMenu.item("Capture screenshot", #selector(AppDelegate.captureScreenshot), "", delegate, [])
+        capture.show(delegate.model.shortcuts[.captureScreenshot])
         capture.isEnabled = ready
         menu.addItem(capture)
         let send = MainMenu.item("Send clipboard", #selector(AppDelegate.sendClipboardToAll), "", delegate)

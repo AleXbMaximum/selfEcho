@@ -3,7 +3,6 @@ import CoreGraphics
 import ScreenCaptureKit
 
 struct DisplayCapture: Sendable {
-    let displayID: CGDirectDisplayID
     /// AppKit global screen frame in points (origin bottom-left).
     let screenFrame: CGRect
     let backingScale: CGFloat
@@ -48,28 +47,33 @@ enum ScreenCaptureSession {
             throw ScreenCaptureError.captureFailed(error.localizedDescription)
         }
 
-        let screensInfo: [(id: CGDirectDisplayID, frame: CGRect, scale: CGFloat)] = await MainActor.run {
-            NSScreen.screens.compactMap { screen in
+        let screens: [(id: CGDirectDisplayID, frame: CGRect, scale: CGFloat)] = try await MainActor.run {
+            try NSScreen.screens.map { screen in
                 guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else {
-                    return nil
+                    throw ScreenCaptureError.captureFailed("macOS did not say which display \(screen.localizedName) is.")
                 }
                 return (CGDirectDisplayID(id), screen.frame, screen.backingScaleFactor)
             }
         }
-        guard !screensInfo.isEmpty else { throw ScreenCaptureError.noDisplays }
+        guard !screens.isEmpty else { throw ScreenCaptureError.noDisplays }
 
         // Quartz window coordinates have origin at the top-left of the primary display (origin 0,0).
-        let primaryHeight = screensInfo.first(where: { $0.frame.origin == .zero })?.frame.height
-            ?? screensInfo[0].frame.height
-        let allWindows = frontToBackWindows(primaryHeight: primaryHeight)
+        let primaryHeight = screens.first(where: { $0.frame.origin == .zero })?.frame.height ?? screens[0].frame.height
+        let allWindows = try frontToBackWindows(primaryHeight: primaryHeight)
+        // selfEcho's own windows, such as the half icon at a screen edge, stay out of its
+        // screenshots, as they stay out of window picking below.
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let ownWindows = content.windows.filter { $0.owningApplication?.processID == ownPID }
 
         var captures: [DisplayCapture] = []
-        for info in screensInfo {
-            guard let scDisplay = content.displays.first(where: { $0.displayID == info.id }) else { continue }
-            let filter = SCContentFilter(display: scDisplay, excludingWindows: [])
+        for screen in screens {
+            guard let display = content.displays.first(where: { $0.displayID == screen.id }) else {
+                throw ScreenCaptureError.captureFailed("A display changed while it was being captured. Try again.")
+            }
+            let filter = SCContentFilter(display: display, excludingWindows: ownWindows)
             let config = SCStreamConfiguration()
-            config.width = max(1, Int((CGFloat(scDisplay.width) * info.scale).rounded()))
-            config.height = max(1, Int((CGFloat(scDisplay.height) * info.scale).rounded()))
+            config.width = max(1, Int((CGFloat(display.width) * screen.scale).rounded()))
+            config.height = max(1, Int((CGFloat(display.height) * screen.scale).rounded()))
             config.scalesToFit = false
             config.showsCursor = false
             config.pixelFormat = kCVPixelFormatType_32BGRA
@@ -83,38 +87,19 @@ enum ScreenCaptureSession {
             }
 
             let localWindows = allWindows.compactMap { globalRect -> CGRect? in
-                let clipped = globalRect.intersection(info.frame)
+                let clipped = globalRect.intersection(screen.frame)
                 guard !clipped.isNull, clipped.width >= 24, clipped.height >= 24 else { return nil }
-                return clipped.offsetBy(dx: -info.frame.minX, dy: -info.frame.minY)
+                return clipped.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
             }
 
             captures.append(DisplayCapture(
-                displayID: info.id,
-                screenFrame: info.frame,
-                backingScale: info.scale,
+                screenFrame: screen.frame,
+                backingScale: screen.scale,
                 image: image,
                 windowRects: localWindows
             ))
         }
-
-        guard !captures.isEmpty else { throw ScreenCaptureError.noDisplays }
         return captures
-    }
-
-    /// Crops `selectionRect` (in local display points, origin bottom-left) from `capture.image`
-    /// at exact native backing pixels.
-    static func crop(_ capture: DisplayCapture, localRect: CGRect) -> CGImage? {
-        let scale = capture.backingScale
-        let imageHeight = CGFloat(capture.image.height)
-        let imageWidth = CGFloat(capture.image.width)
-        let pxX = (localRect.minX * scale).rounded(.down)
-        let pxY = (imageHeight - localRect.maxY * scale).rounded(.down)
-        let pxW = (localRect.width * scale).rounded()
-        let pxH = (localRect.height * scale).rounded()
-        let cropRect = CGRect(x: pxX, y: pxY, width: pxW, height: pxH)
-            .intersection(CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight))
-        guard !cropRect.isNull, cropRect.width >= 2, cropRect.height >= 2 else { return nil }
-        return capture.image.cropping(to: cropRect)
     }
 
     static func openScreenRecordingSettings() {
@@ -125,12 +110,12 @@ enum ScreenCaptureSession {
 
     /// Queries WindowServer directly in guaranteed front-to-back z-order, skipping invisible helper
     /// windows and system chrome overlays.
-    private static func frontToBackWindows(primaryHeight: CGFloat) -> [CGRect] {
+    private static func frontToBackWindows(primaryHeight: CGFloat) throws -> [CGRect] {
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
         ) as? [[String: Any]] else {
-            return []
+            throw ScreenCaptureError.captureFailed("macOS did not list the open windows.")
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let ignoredOwners: Set<String> = [

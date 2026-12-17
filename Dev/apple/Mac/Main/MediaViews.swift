@@ -1,4 +1,5 @@
 import AVKit
+import ImageIO
 import SelfEchoCore
 import SelfEchoKit
 import SwiftUI
@@ -111,7 +112,8 @@ struct MediaPreviewSheet: View {
                         .frame(minWidth: 480, maxWidth: 820, minHeight: 300, maxHeight: 620)
                         .accessibilityLabel(file.video == nil ? "Preview of \(file.name)" : "Poster of \(file.name)")
                 }
-                if let text = file.image?.text, !text.isEmpty {
+                let recognized = file.image?.recognized
+                if let text = recognized?.text {
                     Text(text)
                         .textSelection(.enabled)
                 }
@@ -122,12 +124,12 @@ struct MediaPreviewSheet: View {
                 }
                 GlassEffectContainer(spacing: 10) {
                     HStack {
-                        if let markdown = file.image?.markdown, !markdown.isEmpty {
+                        if let markdown = recognized?.markdown {
                             Button("Copy Markdown") { handlers.copy(markdown) }
                                 .buttonStyle(.glass)
                                 .buttonBorderShape(.capsule)
                         }
-                        if let text = file.image?.text, !text.isEmpty {
+                        if let text = recognized?.text {
                             Button("Copy text") { handlers.copy(text) }
                                 .buttonStyle(.glass)
                                 .buttonBorderShape(.capsule)
@@ -161,11 +163,16 @@ struct MediaPreviewSheet: View {
 
 /// Inspects an image's recognized Markdown and plain text alongside its picture.
 struct ImageInspectorSheet: View {
-    let messageID: String
+    /// The message as it was when the sheet opened, from the timeline or from search results.
+    let opened: Message
     let store: SelfEchoStore
     let actions: MacActions
     @State private var mode: Mode = .markdown
-    @State private var recognizing = false
+    /// The image file, read once for the path it is at.
+    @State private var picture: CGImage?
+    /// The message as the core holds it after text was found, when the timeline does not show it.
+    @State private var refreshed: Message?
+    @State private var error: String?
     @Environment(\.dismiss) private var dismiss
 
     enum Mode: String, CaseIterable {
@@ -173,15 +180,22 @@ struct ImageInspectorSheet: View {
         case plain = "Plain text"
     }
 
-    private var message: Message? {
-        store.timeline.messages.first { $0.id == messageID }
+    /// The timeline's copy carries text found after the sheet opened.
+    private var message: Message {
+        store.timeline.messages.first { $0.id == opened.id } ?? refreshed ?? opened
+    }
+
+    private var localPath: String? {
+        guard case .file(let file) = message.content, case .yes(let path) = file.here else { return nil }
+        return path
     }
 
     var body: some View {
-        if let message, case .file(let file) = message.content, let info = file.image {
-            let markdown = info.markdown?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let plain = info.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let activeText = mode == .markdown && !markdown.isEmpty ? markdown : (plain.isEmpty ? markdown : plain)
+        let message = message
+        if case .file(let file) = message.content, let info = file.image {
+            let recognized = info.recognized
+            let shown = recognized.shown(preferringMarkdown: mode == .markdown)
+            let recognizing = actions.isRecognizing(message.id)
 
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
@@ -197,12 +211,7 @@ struct ImageInspectorSheet: View {
                     Spacer()
                     if case .yes = file.here {
                         Button(recognizing ? "Recognizing…" : "Recognize again") {
-                            recognizing = true
                             actions.recognizeText(message)
-                            Task {
-                                try? await Task.sleep(for: .milliseconds(600))
-                                recognizing = false
-                            }
                         }
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
@@ -211,20 +220,25 @@ struct ImageInspectorSheet: View {
                 }
 
                 HStack(alignment: .top, spacing: 16) {
-                    if let image = localImage(for: file) ?? PreviewImages.image(for: file) {
-                        Image(platformImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: SelfEchoMetrics.tileRadius, style: .continuous))
-                            .frame(maxWidth: 340, maxHeight: 380)
+                    Group {
+                        if let picture {
+                            Image(decorative: picture, scale: 1)
+                                .resizable()
+                        } else if let preview = PreviewImages.image(for: file) {
+                            Image(platformImage: preview)
+                                .resizable()
+                        }
                     }
+                    .scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: SelfEchoMetrics.tileRadius, style: .continuous))
+                    .frame(maxWidth: 340, maxHeight: 380)
 
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("Text in the image")
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
-                            if !markdown.isEmpty && !plain.isEmpty {
+                            if recognized.markdown != nil && recognized.text != nil {
                                 Picker("", selection: $mode) {
                                     ForEach(Mode.allCases, id: \.self) { item in
                                         Text(item.rawValue).tag(item)
@@ -237,7 +251,7 @@ struct ImageInspectorSheet: View {
                         }
 
                         ScrollView {
-                            Text(activeText.isEmpty ? "No text recognized yet." : activeText)
+                            Text(shown ?? "No text recognized yet.")
                                 .font(.system(.callout, design: .monospaced))
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -248,20 +262,24 @@ struct ImageInspectorSheet: View {
                     }
                 }
 
+                if let error {
+                    Text(error).foregroundStyle(.red)
+                }
+
                 HStack(spacing: 10) {
-                    if !markdown.isEmpty {
+                    if let markdown = recognized.markdown {
                         Button("Copy Markdown") { actions.copy(markdown) }
                             .buttonStyle(.borderedProminent)
                             .buttonBorderShape(.capsule)
                     }
-                    if !plain.isEmpty {
-                        Button("Copy text") { actions.copy(plain) }
+                    if let text = recognized.text {
+                        Button("Copy text") { actions.copy(text) }
                             .buttonStyle(.bordered)
                             .buttonBorderShape(.capsule)
                     }
-                    if !activeText.isEmpty {
+                    if let shown {
                         Button("Send as text") {
-                            actions.sendText(activeText, to: store.timeline.conversation)
+                            actions.sendText(shown, to: store.timeline.conversation)
                             dismiss()
                         }
                         .buttonStyle(.bordered)
@@ -277,7 +295,23 @@ struct ImageInspectorSheet: View {
             .padding(20)
             .frame(minWidth: 720, minHeight: 460)
             .onAppear {
-                if markdown.isEmpty && !plain.isEmpty { mode = .plain }
+                if recognized.markdown == nil && recognized.text != nil { mode = .plain }
+            }
+            .task(id: localPath) {
+                picture = nil
+                guard let localPath else { return }
+                picture = await Self.picture(at: localPath)
+            }
+            .onChange(of: recognizing) { _, running in
+                guard !running, !store.timeline.messages.contains(where: { $0.id == opened.id }) else { return }
+                Task {
+                    do {
+                        refreshed = try await store.message(opened.id)
+                        error = nil
+                    } catch {
+                        self.error = userMessage(for: error)
+                    }
+                }
             }
         } else {
             VStack(spacing: 12) {
@@ -289,8 +323,16 @@ struct ImageInspectorSheet: View {
         }
     }
 
-    private func localImage(for file: FileCard) -> NSImage? {
-        guard case .yes(let path) = file.here else { return nil }
-        return NSImage(contentsOfFile: path)
+    /// The file at about twice the size the sheet shows it, upright. `nil` when it cannot be read,
+    /// and the sheet then shows the preview that came with the message.
+    @concurrent
+    private static func picture(at path: String) async -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1024,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }

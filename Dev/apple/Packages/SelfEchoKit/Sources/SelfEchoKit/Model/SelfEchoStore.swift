@@ -36,7 +36,6 @@ public final class SelfEchoStore {
     public private(set) var progress: [String: FileProgress] = [:]
     public private(set) var isPaused = false
 
-    public private(set) var expirationRevision = 0
     private let expired = PassthroughSubject<Set<String>, Never>()
     public var expirations: AnyPublisher<Set<String>, Never> { expired.eraseToAnyPublisher() }
 
@@ -133,6 +132,11 @@ public final class SelfEchoStore {
 
     public func search(_ words: String) async throws -> [Message] {
         try await offMain { core in try core.search(words: words, limit: 200) }
+    }
+
+    /// A message as it is now, whether or not the timeline shows it.
+    public func message(_ id: String) async throws -> Message {
+        try await offMain { core in try core.message(id: id) }
     }
 
     /// The device id the core sends to for a conversation: `nil`, everyone, for All.
@@ -279,7 +283,6 @@ public final class SelfEchoStore {
             forgetFinishedProgress(messages)
         case .expired(let ids):
             expired.send(Set(ids))
-            expirationRevision += 1
             timeline.expire(ids, number: number)
         case .devices:
             refreshDevices()

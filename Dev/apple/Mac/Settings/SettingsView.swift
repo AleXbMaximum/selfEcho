@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SelfEchoCore
 import SelfEchoKit
 import ServiceManagement
@@ -38,6 +39,12 @@ struct DeviceSettingsForm: View {
     @State private var loginError: String?
     @State private var startsAtLogin = SMAppService.mainApp.status == .enabled
     @State private var reviewingRemoved = false
+    /// The action whose shortcut the next key press sets.
+    @State private var recording: ShortcutAction?
+    /// Why the last key pressed while recording cannot be a shortcut.
+    @State private var refusedKey: String?
+    @State private var keyMonitor: Any?
+    @Environment(\.controlActiveState) private var activeState
 
     private static let gigabyte: UInt64 = 1_000_000_000
     private static let megabyte: UInt64 = 1_000_000
@@ -99,28 +106,26 @@ struct DeviceSettingsForm: View {
                     }
                 }
                 Section {
-                    ShortcutRow(
-                        title: "Open or hide selfEcho",
-                        subtitle: "Bring the window to the front, or hide it if already active.",
-                        shortcut: model.shortcuts.toggleWindow,
-                        error: model.shortcutErrors[.toggleWindow],
-                        onRecordingChanged: { actions.setRecordingShortcut($0) },
-                        onChange: { next in actions.updateShortcuts { $0.toggleWindow = next } }
-                    )
-                    ShortcutRow(
-                        title: "Capture screenshot",
-                        subtitle: "Freeze the screen to select a region or window.",
-                        shortcut: model.shortcuts.captureScreenshot,
-                        error: model.shortcutErrors[.captureScreenshot],
-                        onRecordingChanged: { actions.setRecordingShortcut($0) },
-                        onChange: { next in actions.updateShortcuts { $0.captureScreenshot = next } }
-                    )
+                    ForEach(ShortcutAction.allCases, id: \.self) { action in
+                        ShortcutRow(
+                            action: action,
+                            shortcut: model.shortcuts[action],
+                            isRecording: recording == action,
+                            error: recording == action ? refusedKey : model.shortcutErrors[action],
+                            onRecord: { record(action) },
+                            onClear: { actions.setShortcut(action, to: nil) }
+                        )
+                    }
+                    if let error = model.shortcutsError {
+                        Text(error).foregroundStyle(.red)
+                    }
                 } header: {
                     HStack {
                         Text("Shortcuts")
                         Spacer()
                         Button("Reset defaults") {
-                            actions.updateShortcuts { $0 = .defaults }
+                            stopRecording()
+                            actions.resetShortcuts()
                         }
                         .buttonStyle(.borderless)
                         .font(.callout)
@@ -137,7 +142,7 @@ struct DeviceSettingsForm: View {
                     }
                     Picker("Image quality", selection: Binding(
                         get: { model.screenshotSettings.preset },
-                        set: { next in actions.updateScreenshotSettings { $0.applyPreset(next) } }
+                        set: { next in actions.updateScreenshotSettings { try $0.applyPreset(next) } }
                     )) {
                         ForEach(ScreenshotPreset.allCases, id: \.self) { preset in
                             Text(preset.title).tag(preset)
@@ -148,14 +153,14 @@ struct DeviceSettingsForm: View {
                             HStack(spacing: 10) {
                                 Slider(
                                     value: Binding(
-                                        get: { Double(model.screenshotSettings.effectiveJpegQuality) },
-                                        set: { value in actions.updateScreenshotSettings { $0.setCustomQuality(Int(value.rounded())) } }
+                                        get: { Double(model.screenshotSettings.sliderQuality) },
+                                        set: { value in actions.updateScreenshotSettings { try $0.setCustomQuality(UInt8(value.rounded())) } }
                                     ),
-                                    in: Double(ScreenshotSettings.minJpegQuality)...Double(ScreenshotSettings.maxJpegQuality),
+                                    in: Double(ScreenshotSettings.customQualities.lowerBound)...Double(ScreenshotSettings.customQualities.upperBound),
                                     step: 1
                                 )
                                 .frame(width: 140)
-                                Text("\(model.screenshotSettings.effectiveJpegQuality)%")
+                                Text("\(model.screenshotSettings.sliderQuality)%")
                                     .font(.callout.monospacedDigit())
                                     .frame(width: 40, alignment: .trailing)
                             }
@@ -176,6 +181,9 @@ struct DeviceSettingsForm: View {
                     )) {
                         Text("Also recognize pasted images")
                         Text("Recognize text when pasting an image from the clipboard.")
+                    }
+                    if let error = model.screenshotSettingsError {
+                        Text(error).foregroundStyle(.red)
                     }
                 }
                 Section {
@@ -242,9 +250,48 @@ struct DeviceSettingsForm: View {
             .sheet(isPresented: $reviewingRemoved) {
                 RecentlyRemovedSheet(store: store)
             }
+            .onChange(of: activeState) { _, state in
+                if state != .key { stopRecording() }
+            }
+            .onDisappear { stopRecording() }
         } else {
             ProgressView()
         }
+    }
+
+    /// While recording, selfEcho's own shortcuts are off so that pressing one sets it again.
+    private func record(_ action: ShortcutAction) {
+        let again = recording == action
+        stopRecording()
+        guard !again else { return }
+        recording = action
+        actions.setRecordingShortcut(true)
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == UInt16(kVK_Escape) {
+                stopRecording()
+                return nil
+            }
+            let key = ShortcutKey(event: event)
+            if let problem = key.problem {
+                refusedKey = problem
+                NSSound.beep()
+                return nil
+            }
+            stopRecording()
+            actions.setShortcut(action, to: key)
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        guard recording != nil else { return }
+        recording = nil
+        refusedKey = nil
+        actions.setRecordingShortcut(false)
     }
 
     private func launcher(_ location: MacLaunchers.Location, _ title: String) -> some View {
@@ -326,42 +373,35 @@ struct DeviceSettingsForm: View {
 }
 
 private struct ShortcutRow: View {
-    let title: String
-    let subtitle: String
+    let action: ShortcutAction
     let shortcut: ShortcutKey?
+    let isRecording: Bool
     let error: String?
-    let onRecordingChanged: (Bool) -> Void
-    let onChange: (ShortcutKey?) -> Void
-
-    @State private var recording = false
-    @State private var monitor: Any?
+    let onRecord: () -> Void
+    let onClear: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             LabeledContent {
                 HStack(spacing: 6) {
-                    Button(recording ? "Press keys…" : (shortcut?.displayString ?? "Not set")) {
-                        toggleRecording()
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .font(.body.monospaced())
-                    .tint(recording ? .accentColor : nil)
-                    if shortcut != nil && !recording {
-                        Button {
-                            onChange(nil)
-                        } label: {
+                    Button(isRecording ? "Press keys…" : (shortcut?.displayString ?? "Not set"), action: onRecord)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .font(.body.monospaced())
+                        .tint(isRecording ? .accentColor : nil)
+                    if shortcut != nil && !isRecording {
+                        Button(action: onClear) {
                             Image(systemName: "xmark")
                                 .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.borderless)
                         .foregroundStyle(.secondary)
                         .help("Disable shortcut")
-                        .accessibilityLabel("Disable \(title)")
+                        .accessibilityLabel("Disable \(action.title)")
                     }
                 }
             } label: {
-                Text(title)
+                Text(action.title)
                 Text(subtitle)
             }
             if let error {
@@ -370,39 +410,12 @@ private struct ShortcutRow: View {
                     .foregroundStyle(.red)
             }
         }
-        .onDisappear { stopRecording() }
     }
 
-    private func toggleRecording() {
-        if recording {
-            stopRecording()
-            return
-        }
-        recording = true
-        onRecordingChanged(true)
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.keyCode == 53 { // Escape
-                stopRecording()
-                return nil
-            }
-            guard let captured = ShortcutKey(event: event) else {
-                NSSound.beep()
-                return nil
-            }
-            stopRecording()
-            onChange(captured)
-            return nil
-        }
-    }
-
-    private func stopRecording() {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-            self.monitor = nil
-        }
-        if recording {
-            recording = false
-            onRecordingChanged(false)
+    private var subtitle: String {
+        switch action {
+        case .toggleWindow: "Bring the window to the front, or hide it if already active."
+        case .captureScreenshot: "Freeze the screen to select a region or window."
         }
     }
 }

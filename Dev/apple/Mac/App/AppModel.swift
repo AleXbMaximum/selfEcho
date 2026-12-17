@@ -35,8 +35,14 @@ final class AppModel {
     var launchers = MacLaunchers()
     var launcherError: String?
     var shortcuts = ShortcutPreferences.defaults
-    var shortcutErrors: [GlobalHotKeys.Action: String] = [:]
+    /// Why a shortcut is not set as chosen, by action.
+    var shortcutErrors: [ShortcutAction: String] = [:]
+    /// Why the shortcuts were not read or saved, or do not work at all.
+    var shortcutsError: String?
     var screenshotSettings = ScreenshotSettings()
+    var screenshotSettingsError: String?
+    /// The image messages whose text is being found.
+    var recognizing: Set<String> = []
     /// Called once the store exists, before it reads anything or applies an event.
     @ObservationIgnored var onReady: ((SelfEchoStore) -> Void)?
 

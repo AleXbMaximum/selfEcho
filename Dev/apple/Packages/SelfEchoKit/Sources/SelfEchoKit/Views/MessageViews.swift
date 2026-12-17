@@ -8,6 +8,8 @@ public struct MessageView: View {
     let store: SelfEchoStore
     @State private var hovering = false
     @State private var error: String?
+    /// The messages a Recall asked about, until the user answers.
+    @State private var recalling: [String]?
     @Environment(\.cardHandlers) private var handlers
     @Environment(\.messageChoosing) private var choosing
 
@@ -49,6 +51,26 @@ public struct MessageView: View {
             withAnimation(.snappy(duration: 0.18)) { hovering = over }
         }
         .contextMenu { menu }
+        .confirmationDialog(
+            recallQuestion,
+            isPresented: Binding(get: { recalling != nil }, set: { if !$0 { recalling = nil } }),
+            titleVisibility: .visible,
+            presenting: recalling
+        ) { ids in
+            Button("Recall", role: .destructive) {
+                Task {
+                    do { try await store.recall(ids) }
+                    catch { store.report(userMessage(for: error)) }
+                }
+            }
+        } message: { ids in
+            Text(Format.recallConsequence(count: ids.count))
+        }
+    }
+
+    private var recallQuestion: String {
+        guard let recalling else { return "" }
+        return "Recall \(Format.messageCount(recalling.count)) from every device?"
     }
 
     @ViewBuilder
@@ -119,13 +141,14 @@ public struct MessageView: View {
             Button(action.title) {
                 perform(action, hash: file.hash, store: store, handlers: handlers, error: $error)
             }
-            if let markdown = file.image?.markdown, !markdown.isEmpty {
+            let recognized = file.image?.recognized
+            if let markdown = recognized?.markdown {
                 Button("Copy Markdown") { handlers.copy(markdown) }
             }
-            if let text = file.image?.text, !text.isEmpty {
+            if let text = recognized?.text {
                 Button("Copy text") { handlers.copy(text) }
             }
-            if (file.image?.text?.isEmpty == false) || (file.image?.markdown?.isEmpty == false) {
+            if recognized?.isEmpty == false {
                 Button("Inspect text & Markdown") { handlers.inspectOcr(message) }
             }
             if file.image != nil, case .yes = file.here {
@@ -146,11 +169,8 @@ public struct MessageView: View {
             attempt($error) { try store.setKept(message, !message.kept) }
         }
         Divider()
-        Button(ids.count > 1 ? "Recall \(Format.messageCount(ids.count))" : "Recall", role: .destructive) {
-            Task {
-                do { try await store.recall(ids) }
-                catch { store.report(userMessage(for: error)) }
-            }
+        Button(ids.count > 1 ? "Recall \(Format.messageCount(ids.count))…" : "Recall…", role: .destructive) {
+            recalling = ids
         }
     }
 }
@@ -303,10 +323,7 @@ public struct ImageCard: View {
                 .accessibilityAddTraits(.isButton)
                 .accessibilityHint("Opens it large")
                 .accessibilityAction { handlers.open(message) }
-            let ocrText = file.image?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let ocrMarkdown = file.image?.markdown?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !ocrText.isEmpty || !ocrMarkdown.isEmpty {
-                let summary = ocrText.isEmpty ? ocrMarkdown : ocrText
+            if let recognized = file.image?.recognized, let summary = recognized.summary {
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 8) {
@@ -319,14 +336,14 @@ public struct ImageCard: View {
                             .textSelection(.enabled)
                     }
                     HStack(spacing: 8) {
-                        if !ocrMarkdown.isEmpty {
-                            Button("Copy MD") { handlers.copy(ocrMarkdown) }
+                        if let markdown = recognized.markdown {
+                            Button("Copy Markdown") { handlers.copy(markdown) }
                                 .buttonStyle(.borderedProminent)
                                 .buttonBorderShape(.capsule)
                                 .controlSize(.small)
                         }
-                        if !ocrText.isEmpty {
-                            Button("Copy text") { handlers.copy(ocrText) }
+                        if let text = recognized.text {
+                            Button("Copy text") { handlers.copy(text) }
                                 .buttonStyle(.bordered)
                                 .buttonBorderShape(.capsule)
                                 .controlSize(.small)

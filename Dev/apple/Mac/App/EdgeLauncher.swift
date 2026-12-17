@@ -55,8 +55,8 @@ final class EdgeLauncher: NSView {
         panel.contentView = nil
     }
 
-    private func displayID(_ screen: NSScreen) -> UInt32? {
-        screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32
+    private func displayUUID(_ screen: NSScreen) -> String? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32).flatMap(DisplayIdentity.uuid(of:))
     }
 
     private func stopMotion() {
@@ -104,7 +104,7 @@ final class EdgeLauncher: NSView {
         guard !dragging else { return }
         // NSScreen.main follows the focused window, which can change during a hover.
         let screens = NSScreen.screens
-        guard let screen = screens.first(where: { displayID($0) == anchor.display }) ?? screens.first else { return }
+        guard let screen = screens.first(where: { displayUUID($0) == anchor.display }) ?? screens.first else { return }
         let area = screen.visibleFrame
         let full = anchor.frame(in: area, size: size, expanded: true)
         let expanded = acceptingFiles || full.contains(NSEvent.mouseLocation)
@@ -170,7 +170,7 @@ final class EdgeLauncher: NSView {
         let point = NSEvent.mouseLocation
         guard let start = pressedAt, dragging || hypot(point.x - start.x, point.y - start.y) >= 4,
               let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }),
-              let id = displayID(screen) else { return }
+              let id = displayUUID(screen) else { return }
         if !dragging {
             let frame = panel.frame
             let x = anchor.side == .left ? frame.maxX - size : frame.minX

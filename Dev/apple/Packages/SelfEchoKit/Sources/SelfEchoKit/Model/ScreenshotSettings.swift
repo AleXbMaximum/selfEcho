@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import SelfEchoCore
 import UniformTypeIdentifiers
 
 public enum ScreenshotScale: String, Codable, CaseIterable, Sendable {
@@ -17,94 +18,124 @@ public enum ScreenshotScale: String, Codable, CaseIterable, Sendable {
     }
 }
 
-public enum ScreenshotPreset: String, Codable, CaseIterable, Sendable {
-    case lossless
-    case high
-    case balanced
-    case compact
-    case custom
+/// The core decides what each preset encodes at; the Mac names them and saves them by name.
+extension ScreenshotPreset {
+    public static let allCases: [ScreenshotPreset] = [.lossless, .high, .balanced, .compact, .custom]
 
     public var title: String {
         switch self {
         case .lossless: "Lossless (PNG)"
-        case .high: "High (JPEG 92%)"
-        case .balanced: "Balanced (JPEG 80%)"
-        case .compact: "Compact (JPEG 65%)"
+        case .high: "High (JPEG \(fixedQuality)%)"
+        case .balanced: "Balanced (JPEG \(fixedQuality)%)"
+        case .compact: "Compact (JPEG \(fixedQuality)%)"
         case .custom: "Custom JPEG"
         }
     }
 
-    public var defaultQuality: Int? {
+    /// What a JPEG preset other than custom encodes at; the core refuses only a custom quality.
+    var fixedQuality: UInt8 {
+        guard let quality = try? screenshotJpegQuality(preset: self, custom: 0) else {
+            preconditionFailure("The core gives \(storedName) no JPEG quality of its own.")
+        }
+        return quality
+    }
+
+    /// As earlier versions saved it too.
+    var storedName: String {
         switch self {
-        case .lossless: nil
-        case .high: 92
-        case .balanced: 80
-        case .compact: 65
-        case .custom: nil
+        case .lossless: "lossless"
+        case .high: "high"
+        case .balanced: "balanced"
+        case .compact: "compact"
+        case .custom: "custom"
         }
     }
 }
 
 /// Device-local screenshot quality, resolution, and automatic OCR preferences.
 public struct ScreenshotSettings: Codable, Equatable, Sendable {
-    public static let minJpegQuality = 60
-    public static let maxJpegQuality = 100
+    /// The qualities a custom preset may have, as the core allows.
+    public static let customQualities: ClosedRange<UInt8> = {
+        let range = customJpegQualityRange()
+        return range.lowest...range.highest
+    }()
 
     public var scale: ScreenshotScale = .native
-    public var preset: ScreenshotPreset = .lossless
-    public var jpegQuality: Int = 92
+    public private(set) var preset: ScreenshotPreset = .lossless
+    /// What `.custom` encodes at, starting at High's as on Windows. Choosing another JPEG preset
+    /// moves it there, so a custom quality starts from the last one used.
+    public private(set) var customQuality: UInt8 = ScreenshotPreset.high.fixedQuality
+    /// The JPEG quality `preset` encodes at, or `nil` for PNG.
+    public private(set) var jpegQuality: UInt8?
     public var autoOcrScreenshots: Bool = true
     public var autoOcrPastedImages: Bool = true
 
-    public init(
-        scale: ScreenshotScale = .native,
-        preset: ScreenshotPreset = .lossless,
-        jpegQuality: Int = 92,
-        autoOcrScreenshots: Bool = true,
-        autoOcrPastedImages: Bool = true
-    ) {
-        self.scale = scale
-        self.preset = preset
-        self.jpegQuality = Self.clampQuality(jpegQuality)
-        self.autoOcrScreenshots = autoOcrScreenshots
-        self.autoOcrPastedImages = autoOcrPastedImages
+    public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case scale, preset, jpegQuality, autoOcrScreenshots, autoOcrPastedImages
     }
 
-    public static func clampQuality(_ value: Int) -> Int {
-        min(maxJpegQuality, max(minJpegQuality, value))
+    /// A field missing from what an older version saved keeps its default, so adding a setting
+    /// never resets the others. A custom quality the core does not allow is an error.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        scale = try container.decodeIfPresent(ScreenshotScale.self, forKey: .scale) ?? scale
+        if let name = try container.decodeIfPresent(String.self, forKey: .preset) {
+            guard let stored = ScreenshotPreset.allCases.first(where: { $0.storedName == name }) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .preset, in: container, debugDescription: "There is no screenshot preset \"\(name)\"."
+                )
+            }
+            preset = stored
+        }
+        customQuality = try container.decodeIfPresent(UInt8.self, forKey: .jpegQuality) ?? customQuality
+        jpegQuality = try screenshotJpegQuality(preset: preset, custom: customQuality)
+        autoOcrScreenshots = try container.decodeIfPresent(Bool.self, forKey: .autoOcrScreenshots)
+            ?? autoOcrScreenshots
+        autoOcrPastedImages = try container.decodeIfPresent(Bool.self, forKey: .autoOcrPastedImages)
+            ?? autoOcrPastedImages
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(scale, forKey: .scale)
+        try container.encode(preset.storedName, forKey: .preset)
+        try container.encode(customQuality, forKey: .jpegQuality)
+        try container.encode(autoOcrScreenshots, forKey: .autoOcrScreenshots)
+        try container.encode(autoOcrPastedImages, forKey: .autoOcrPastedImages)
     }
 
     public var isLossless: Bool {
-        preset == .lossless
+        jpegQuality == nil
     }
 
-    public var effectiveJpegQuality: Int {
-        if let fixed = preset.defaultQuality { return fixed }
-        return Self.clampQuality(jpegQuality)
+    /// Where a quality slider stands: the preset's quality, or the custom one for PNG.
+    public var sliderQuality: UInt8 {
+        jpegQuality ?? customQuality
     }
 
     public var fileExtension: String {
         isLossless ? "png" : "jpg"
     }
 
-    public mutating func applyPreset(_ next: ScreenshotPreset) {
+    public mutating func applyPreset(_ next: ScreenshotPreset) throws {
+        let quality = try screenshotJpegQuality(preset: next, custom: customQuality)
         preset = next
-        if let fixed = next.defaultQuality {
-            jpegQuality = fixed
-        }
+        jpegQuality = quality
+        if let quality { customQuality = quality }
     }
 
-    public mutating func setCustomQuality(_ value: Int) {
-        jpegQuality = Self.clampQuality(value)
+    public mutating func setCustomQuality(_ value: UInt8) throws {
+        jpegQuality = try screenshotJpegQuality(preset: .custom, custom: value)
         preset = .custom
+        customQuality = value
     }
 
     public func shortLabel(backingScale: CGFloat) -> String {
         let scaleText = scale == .native ? "\(Int(max(1, backingScale.rounded())))x" : "1x"
-        if isLossless {
-            return "PNG · \(scaleText)"
-        }
-        return "JPG \(effectiveJpegQuality)% · \(scaleText)"
+        guard let jpegQuality else { return "PNG · \(scaleText)" }
+        return "JPG \(jpegQuality)% · \(scaleText)"
     }
 }
 
@@ -129,14 +160,19 @@ public enum ScreenshotEncodeError: LocalizedError {
 
 /// Encodes a captured `CGImage` at native Retina or 1x logical resolution in sRGB.
 public enum ScreenshotEncoder {
+    /// Runs off the main actor. A 5K capture takes long enough that a cancelled caller stops it
+    /// between steps.
+    @concurrent
     public static func encode(
         _ image: CGImage,
         backingScale: CGFloat,
         settings: ScreenshotSettings
-    ) throws -> EncodedScreenshot {
+    ) async throws -> EncodedScreenshot {
+        try Task.checkCancellation()
         let prepared = try prepare(image, backingScale: backingScale, scale: settings.scale)
+        try Task.checkCancellation()
         let type: UTType = settings.isLossless ? .png : .jpeg
-        let quality: Double? = settings.isLossless ? nil : Double(settings.effectiveJpegQuality) / 100.0
+        let quality = settings.jpegQuality.map { Double($0) / 100 }
         guard let data = write(prepared, as: type, quality: quality) else {
             throw ScreenshotEncodeError.encodeFailed
         }

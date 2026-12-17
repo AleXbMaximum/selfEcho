@@ -29,8 +29,8 @@ public struct CardHandlers: Sendable {
         open: @escaping @MainActor @Sendable (Message) -> Void,
         copy: @escaping @MainActor @Sendable (String) -> Void,
         forward: @escaping @MainActor @Sendable ([String], Conversation) -> Void,
-        inspectOcr: @escaping @MainActor @Sendable (Message) -> Void = { _ in },
-        recognizeText: @escaping @MainActor @Sendable (Message) -> Void = { _ in }
+        inspectOcr: @escaping @MainActor @Sendable (Message) -> Void,
+        recognizeText: @escaping @MainActor @Sendable (Message) -> Void
     ) {
         self.reveal = reveal
         self.open = open
@@ -40,7 +40,10 @@ public struct CardHandlers: Sendable {
         self.recognizeText = recognizeText
     }
 
-    public static let none = CardHandlers(reveal: { _ in }, open: { _ in }, copy: { _ in }, forward: { _, _ in })
+    public static let none = CardHandlers(
+        reveal: { _ in }, open: { _ in }, copy: { _ in }, forward: { _, _ in }, inspectOcr: { _ in },
+        recognizeText: { _ in }
+    )
 }
 
 /// How a list lets the user choose several messages at once. Lists without it take one at a time.
