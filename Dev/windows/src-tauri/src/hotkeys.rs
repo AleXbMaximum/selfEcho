@@ -7,7 +7,7 @@ use std::path::Path;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
-pub use native::{current, set_recording, start, update};
+pub use native::{current, end_recording, set_recording, start, update};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -151,9 +151,12 @@ use std::sync::Mutex;
 static FALLBACK: Mutex<Option<(std::path::PathBuf, ShortcutPreferences)>> = Mutex::new(None);
 
 #[cfg(not(windows))]
-pub fn start(_: &tauri::AppHandle, dir: std::path::PathBuf) -> Result<(), String> {
+pub fn start(app: &tauri::AppHandle, dir: std::path::PathBuf) -> Result<(), String> {
     let path = dir.join("hotkeys.json");
-    let prefs = ShortcutPreferences::read(&path).unwrap_or_default();
+    let prefs = ShortcutPreferences::read(&path).unwrap_or_else(|error| {
+        crate::resident::problem(app, format!("{error} Using default shortcuts."));
+        ShortcutPreferences::default()
+    });
     *FALLBACK.lock().expect("hotkeys lock") = Some((path, prefs));
     Ok(())
 }
@@ -181,6 +184,11 @@ pub async fn update(
 
 #[cfg(not(windows))]
 pub async fn set_recording(_: &tauri::AppHandle, _: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn end_recording(_: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 

@@ -160,7 +160,9 @@ pub fn open_window(app: &AppHandle) {
 pub fn toggle_window(app: &AppHandle) {
     if window_in_front(app) {
         if let Some(window) = app.get_webview_window(MAIN) {
-            let _ = window.minimize();
+            if let Err(error) = window.minimize() {
+                problem(app, format!("Could not minimize the selfEcho window. {error}"));
+            }
             return;
         }
     }
@@ -207,6 +209,10 @@ pub fn show_main(app: &AppHandle) -> tauri::Result<()> {
         WindowEvent::Destroyed => {
             handle.state::<Resident>().window_focused.store(false, Ordering::SeqCst);
             handle.state::<Shared>().window_closed();
+            // A window closed while it recorded a shortcut would leave every shortcut off.
+            if let Err(error) = crate::hotkeys::end_recording(&handle) {
+                problem(&handle, error);
+            }
             #[cfg(windows)]
             if !handle.state::<Resident>().quitting.load(Ordering::SeqCst) {
                 if let Err(error) = crate::launchers::main_changed(&handle, false) {
@@ -376,8 +382,10 @@ pub(crate) fn shortcut(app: &AppHandle, id: &str) {
         SEND_CLIPBOARD => run(app, |app| async move {
             let shared = app.state::<Shared>().inner().clone();
             let core = device::core(&shared)?;
+            let handle = app.clone();
             crate::background(move || {
-                crate::sending::send_clipboard(&core, &shared, crate::sending::Text::Send, None)
+                let send = crate::sending::Text::Send;
+                crate::sending::send_clipboard(&handle, &core, &shared, send, None)
             })
             .await??;
             Ok(())

@@ -19,8 +19,7 @@ use windows_sys::{
                 MOD_WIN,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, RegisterClassW, HWND_MESSAGE, WM_HOTKEY,
-                WNDCLASSW,
+                CreateWindowExW, DefWindowProcW, RegisterClassW, HWND_MESSAGE, WM_HOTKEY, WNDCLASSW,
             },
         },
     },
@@ -62,7 +61,12 @@ pub fn start(app: &AppHandle, dir: PathBuf) -> Result<(), String> {
     HOST.with(|slot| {
         slot.set(host).map_err(|_| "Global shortcuts are already initialized.")?;
         let host = slot.get().expect("just set");
-        let _ = host.apply(prefs);
+        host.apply(prefs);
+        let state = host.state();
+        // Another app may hold a default (QQ takes Ctrl+Alt+A), and nothing else would say so.
+        for error in [state.toggle_error, state.capture_error].into_iter().flatten() {
+            resident::problem(app, format!("{error} Choose another shortcut in Settings."));
+        }
         Ok(())
     })
 }
@@ -96,6 +100,18 @@ pub async fn update(app: &AppHandle, next: ShortcutPreferences) -> Result<Shortc
     })
     .map_err(|e| e.to_string())?;
     rx.recv().await.ok_or("Could not update shortcuts.")?
+}
+
+/// For a window that closed and cannot end its recording itself.
+pub fn end_recording(app: &AppHandle) -> Result<(), String> {
+    app.run_on_main_thread(|| {
+        HOST.with(|slot| {
+            if let Some(host) = slot.get() {
+                host.set_suspended(false);
+            }
+        });
+    })
+    .map_err(|e| format!("Could not turn the shortcuts back on. {e}"))
 }
 
 pub async fn set_recording(app: &AppHandle, recording: bool) -> Result<(), String> {
@@ -138,30 +154,38 @@ impl HotKeyHost {
         if suspended {
             self.unregister_all();
         } else {
-            let _ = self.apply(self.prefs.get());
+            self.apply(self.prefs.get());
         }
     }
 
+    /// A change ends any recording, so a shortcut saved while the window still records is
+    /// registered and checked now. A changed shortcut that cannot be registered keeps the old
+    /// ones, and only this answer names its error; an unchanged one that fails is kept and stays
+    /// reported, so it does not block changing the other.
     fn change(&self, next: ShortcutPreferences) -> Result<ShortcutState, String> {
+        self.suspended.set(false);
         let old = self.prefs.get();
         let (toggle_err, capture_err) = self.apply(next);
-        if toggle_err.is_none() && capture_err.is_none() {
-            next.save(&self.path)?;
-            self.prefs.set(next);
-            Ok(self.state())
-        } else {
-            // Keep the previous valid shortcuts registered, while reporting the failed combo.
-            let _ = self.apply(old);
-            self.toggle_error.set(toggle_err);
-            self.capture_error.set(capture_err);
-            Ok(ShortcutState {
+        let refused = (next.toggle_window != old.toggle_window && toggle_err.is_some())
+            || (next.capture_screenshot != old.capture_screenshot && capture_err.is_some());
+        if refused {
+            self.apply(old);
+            return Ok(ShortcutState {
                 preferences: old,
                 toggle_error: self.format_error(next.toggle_window, toggle_err),
                 capture_error: self.format_error(next.capture_screenshot, capture_err),
-            })
+            });
         }
+        if let Err(error) = next.save(&self.path) {
+            self.apply(old);
+            return Err(error);
+        }
+        self.prefs.set(next);
+        Ok(self.state())
     }
 
+    /// Registers `prefs` unless a window is recording a shortcut, and keeps their errors for
+    /// `state`.
     fn apply(&self, prefs: ShortcutPreferences) -> (Option<&'static str>, Option<&'static str>) {
         self.unregister_all();
         if self.suspended.get() {

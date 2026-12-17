@@ -9,7 +9,8 @@ export const commands = {
 	/**
 	 *  The interface calls this first, once per page load. Events follow on `events`, starting with
 	 *  `Ready` or `Failed` if the core is still opening, and `Go` if the tray asked for a place while
-	 *  the page was loading.
+	 *  the page was loading. A page that reloads mid-recording cannot end its shortcut recording, so a
+	 *  new page ends it.
 	 */
 	subscribe: (events: Channel<HostEvent>) => __TAURI_INVOKE<Phase>("subscribe", { events }),
 	hostInfo: () => __TAURI_INVOKE<HostInfo>("host_info"),
@@ -115,9 +116,9 @@ export type AsOf<T> = {
 export type Content = { kind: "text"; text: string } | { kind: "file"; file: FileCard };
 
 /**  Which messages a page holds. */
-export type Conversation = 
+export type Conversation =
 /**  Everything this device shows: the messages to everyone and its own direct messages. */
-{ kind: "all" } | 
+{ kind: "all" } |
 /**
  *  The direct messages between this device and `device`, both ways. Also for a device that was
  *  removed since.
@@ -153,27 +154,27 @@ export type DeviceSettings = {
 	messageDays: number | null,
 };
 
-export type Event = 
+export type Event =
 /**  New messages from any device, this one included. */
-{ kind: "added"; messages: Message[] } | 
+{ kind: "added"; messages: Message[] } |
 /**  Anything about these changed: delivery, the file's state, its text, the kept mark. */
-{ kind: "changed"; messages: Message[] } | 
-/**  Expired and deleted. */
-{ kind: "expired"; ids: string[] } | 
+{ kind: "changed"; messages: Message[] } |
+/**  Gone from every view: expired, or recalled by any device. */
+{ kind: "expired"; ids: string[] } |
 /**  Read `devices` again. */
-{ kind: "devices" } | 
+{ kind: "devices" } |
 /**  Read `nearby` again. */
-{ kind: "nearby" } | 
+{ kind: "nearby" } |
 /**  Read `totals` and `removed_files` again. */
-{ kind: "totals" } | 
+{ kind: "totals" } |
 /**  At most a few times a second for each file. */
-{ kind: "progress"; hash: string; done: number; size: number } | 
+{ kind: "progress"; hash: string; done: number; size: number } |
 /**  What `activity` says now. At most a few times a second, and only when it changed. */
-{ kind: "activity"; activity: Activity } | 
+{ kind: "activity"; activity: Activity } |
 /**  This device's invitation was used. */
-{ kind: "joined"; device: Device } | 
+{ kind: "joined"; device: Device } |
 /**  The invitation ended unused: it ran out, or too many wrong codes were tried. */
-{ kind: "invitationEnded"; reason: string } | 
+{ kind: "invitationEnded"; reason: string } |
 /**  Something the user should know, in words for the user. */
 { kind: "problem"; text: string };
 
@@ -202,21 +203,21 @@ export type FileKind = "image" | "video" | "pdf" | "other";
 export type Filter = "everything" | "images" | "videos" | "pdfs" | "otherFiles";
 
 /**  Whether other devices can connect to selfEcho through Windows Firewall. */
-export type Firewall = { kind: "open" } | 
+export type Firewall = { kind: "open" } |
 /**  `text` tells the user why, and what to do about it. */
 { kind: "blocked"; fix: Fix; text: string };
 
 /**  What lets the connections through. */
-export type Fix = 
+export type Fix =
 /**  `allow`, once the user agrees to Windows' prompt. */
-"allow" | 
+"allow" |
 /**  The network is public, which selfEcho's rule does not cover: the user makes it private. */
-"makePrivate" | 
+"makePrivate" |
 /**
  *  Windows Security blocks every incoming connection, allowed apps' too, until the user turns
  *  that off; a rule changes nothing.
  */
-"allowIncoming" | 
+"allowIncoming" |
 /**  Only a domain network is connected, which the rule does not cover either. */
 "askAdministrator";
 
@@ -228,31 +229,31 @@ export type Flow = {
 };
 
 /**  Where a file is on this device. */
-export type Here = 
+export type Here =
 /**  At this path. */
-{ kind: "yes"; path: string } | 
+{ kind: "yes"; path: string } |
 /**  Being received. `Event::Progress` reports the rest. */
-{ kind: "arriving"; done: number } | 
+{ kind: "arriving"; done: number } |
 /**  Wanted, and it starts by itself when its turn comes or a device that has it connects. */
-{ kind: "waiting" } | 
+{ kind: "waiting" } |
 /**  Never saved here, because automatic saving is off or the file is over its limit. */
-{ kind: "notSaved" } | 
+{ kind: "notSaved" } |
 /**  Cleaned up, and `put_back` returns it until then. */
-{ kind: "removed"; deletesAtMs: number } | 
+{ kind: "removed"; deletesAtMs: number } |
 /**  Cleaned up for good. */
-{ kind: "cleaned"; atMs: number } | 
+{ kind: "cleaned"; atMs: number } |
 /**  It was here, and someone moved, changed or deleted it. */
 { kind: "gone" };
 
-export type HostEvent = 
+export type HostEvent =
 /**  The device opened and started. */
-{ kind: "ready"; paused: boolean } | 
+{ kind: "ready"; paused: boolean } |
 /**  It could not start; `text` says why, for the user. */
-{ kind: "failed"; text: string } | 
+{ kind: "failed"; text: string } |
 /**  From the core, numbered from 1 in the order the core sent them. */
-{ kind: "core"; number: number; event: Event } | 
+{ kind: "core"; number: number; event: Event } |
 /**  Show this place. One asked for while no page listened comes right after `subscribe`. */
-{ kind: "go"; to: Place } | 
+{ kind: "go"; to: Place } |
 /**  Something the host could not do, in words for the user. */
 { kind: "problem"; text: string };
 
@@ -261,7 +262,8 @@ export type HostInfo = {
 	version: string,
 	/**
 	 *  Prefix of the URLs this host serves: append `preview/<message id>` for an image's preview
-	 *  or a video's poster, `file/<message id>` for a video that is on this device.
+	 *  or a video's poster, `file/<message id>` for the original of an image or video that is on
+	 *  this device.
 	 */
 	mediaBase: string,
 };
@@ -346,7 +348,7 @@ export type Phase = { kind: "opening" } | { kind: "ready"; paused: boolean } | {
 /**  Where a click on a notification sends the window. */
 export type Place = "chat";
 
-export type Platform = "mac" | "windows" | "iphone" | 
+export type Platform = "mac" | "windows" | "iphone" |
 /**  One that only a newer version of selfEcho knows. */
 "other";
 
@@ -363,11 +365,16 @@ export type RemovedFile = {
 	deletesAtMs: number,
 };
 
-export type ScreenshotPreset = "lossless" | "high" | "balanced" | "compact" | "custom";
+/**  How a screenshot is encoded before it is sent. */
+export type ScreenshotPreset =
+/**  PNG. */
+"lossless" | "high" | "balanced" | "compact" |
+/**  At a quality the user picks within `custom_jpeg_quality_range`. */
+"custom";
 
-export type ScreenshotScale = 
+export type ScreenshotScale =
 /**  Keep every physical pixel (125% / 150% / 200% HiDPI). */
-"native" | 
+"native" |
 /**  Downscale cleanly to 1x logical dimensions to shrink file size. */
 "logical1x";
 

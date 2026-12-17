@@ -6,6 +6,8 @@ use image::codecs::png::PngEncoder;
 use image::{DynamicImage, RgbaImage};
 use selfecho_core::api::{FilePreview, Message, SelfEcho};
 use std::path::Path;
+use std::sync::Arc;
+use tauri::AppHandle;
 
 /// `to` is the one device a direct message goes to, `None` for everyone.
 pub fn send_files(
@@ -47,7 +49,8 @@ pub enum Text {
 /// Files copied in Explorer, otherwise an image, which goes into the folder as a PNG, otherwise
 /// text when `text` says so.
 pub fn send_clipboard(
-    core: &SelfEcho,
+    app: &AppHandle,
+    core: &Arc<SelfEcho>,
     shared: &Shared,
     text: Text,
     to: Option<&str>,
@@ -76,25 +79,26 @@ pub fn send_clipboard(
     let height = u32::try_from(pasted.height).map_err(|_| too_large())?;
     let rgba = RgbaImage::from_raw(width, height, pasted.bytes.into_owned())
         .ok_or("The image on the clipboard is damaged.")?;
-    let rgba_for_ocr = rgba.clone();
     let image = DynamicImage::ImageRgba8(rgba);
     let preview = crate::preview::of_image(&image, "the pasted image")?;
-    let png = png_file(image)?;
+    let png = png_file(&image)?;
     let name = pasted_image_name(clock::local(clock::now_ms()?)?);
     let as_of = shared.last_event();
     let preview = Some(FilePreview::Image(preview));
     let message =
         core.send_data(name, png, preview, to.map(str::to_owned)).map_err(|e| e.to_string())?;
     let settings = crate::screenshot::current_settings();
-    if settings.auto_ocr_pasted_images {
-        if let Ok(Some(ocr)) = crate::ocr::recognize_rgba(
-            rgba_for_ocr.width(),
-            rgba_for_ocr.height(),
-            rgba_for_ocr.as_raw(),
-            settings.ocr_language.as_deref(),
-        ) {
-            let _ = core.set_image_ocr(message.id.clone(), Some(ocr.text), Some(ocr.markdown));
-        }
+    // A development run on a Mac has no recognizer to ask.
+    if cfg!(windows) && settings.auto_ocr_pasted_images {
+        let (app, core, id, rgba) =
+            (app.clone(), core.clone(), message.id.clone(), image.into_rgba8());
+        tauri::async_runtime::spawn_blocking(move || {
+            let language = settings.ocr_language.as_deref();
+            if let Err(error) = crate::ocr::add_text(&core, id, &rgba, language) {
+                let text = format!("The pasted image was sent without its text. {error}");
+                crate::resident::problem(&app, text);
+            }
+        });
     }
     Ok(vec![AsOf { value: message, as_of }])
 }
@@ -127,14 +131,16 @@ fn clipboard_error(error: arboard::Error) -> String {
 }
 
 /// Without alpha when every pixel is opaque, as in a screenshot, which makes a smaller file.
-fn png_file(image: DynamicImage) -> Result<Vec<u8>, String> {
+fn png_file(image: &DynamicImage) -> Result<Vec<u8>, String> {
     let opaque =
         image.as_rgba8().is_some_and(|rgba| rgba.pixels().all(|pixel| pixel[3] == u8::MAX));
-    let image = if opaque { DynamicImage::ImageRgb8(image.to_rgb8()) } else { image };
     let mut png = Vec::new();
-    image
-        .write_with_encoder(PngEncoder::new(&mut png))
-        .map_err(|e| format!("Could not save the pasted image: {e}"))?;
+    let written = if opaque {
+        DynamicImage::ImageRgb8(image.to_rgb8()).write_with_encoder(PngEncoder::new(&mut png))
+    } else {
+        image.write_with_encoder(PngEncoder::new(&mut png))
+    };
+    written.map_err(|e| format!("Could not save the pasted image: {e}"))?;
     Ok(png)
 }
 

@@ -1,9 +1,10 @@
 //! What the window shows of files, on the `selfecho` scheme: image previews and video posters, and
-//! the video files the viewer plays. Every request names a message, never a path, and the core
-//! says which file that message has here. Other files open in their default app instead.
+//! the image and video files the viewer shows full size and plays. Every request names a message,
+//! never a path, and the core says which file that message has here. Other files open in their
+//! default app instead.
 
 use crate::device::Shared;
-use selfecho_core::api::{Content, Conversation, Filter, Here, SelfEcho, SelfEchoError};
+use selfecho_core::api::{Content, FileKind, Here, SelfEcho, SelfEchoError};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -12,11 +13,12 @@ use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
 pub const SCHEME: &str = "selfecho";
 
-/// The most of a video one answer carries. A player asks for the rest as it plays, so a large
+/// The most one answer to a range carries. A player asks for the rest as it plays, so a large
 /// video is never read whole into memory.
 const CHUNK: u64 = 4 * 1024 * 1024;
-/// Videos asked of the core at a time while looking for a message.
-const PAGE: u32 = 60;
+/// The largest image sent whole. `<img>` asks for no range, so all of it is read into memory at
+/// once; a larger one opens in its own app.
+const IMAGE_LIMIT: u64 = 256 * 1024 * 1024;
 
 /// WebView2 reaches a custom scheme as an `http` host; WKWebView as the scheme itself.
 pub fn base_url() -> String {
@@ -67,7 +69,10 @@ fn answer(
     range: Option<Result<String, ()>>,
 ) -> Response<Vec<u8>> {
     let Some(route) = route else {
-        return text(StatusCode::NOT_FOUND, "selfEcho serves only previews and videos here.");
+        return text(
+            StatusCode::NOT_FOUND,
+            "selfEcho serves only previews, images and videos here.",
+        );
     };
     let Some(core) = shared.core() else {
         return text(StatusCode::SERVICE_UNAVAILABLE, "selfEcho has not started yet.");
@@ -76,8 +81,8 @@ fn answer(
         Route::Preview(id) => preview(&core, id),
         Route::File(id) => match range {
             Some(Err(())) => text(StatusCode::BAD_REQUEST, "The range asked for is not text."),
-            Some(Ok(range)) => local_file(&core, &id, Some(&range)),
-            None => local_file(&core, &id, None),
+            Some(Ok(range)) => local_file(&core, id, Some(&range)),
+            None => local_file(&core, id, None),
         },
     }
 }
@@ -97,10 +102,19 @@ fn preview(core: &SelfEcho, id: String) -> Response<Vec<u8>> {
     }
 }
 
-fn local_file(core: &SelfEcho, id: &str, range: Option<&str>) -> Response<Vec<u8>> {
-    let path = match local_file_path(core, id) {
-        Ok(path) => path,
-        Err(response) => return response,
+fn local_file(core: &SelfEcho, id: String, range: Option<&str>) -> Response<Vec<u8>> {
+    let (path, kind) = match message_file(core, id) {
+        Err(error) => return failure(error),
+        Ok(MessageFile::Here { path, kind: kind @ (FileKind::Image | FileKind::Video) }) => {
+            (path, kind)
+        }
+        Ok(MessageFile::Here { .. }) => {
+            return text(StatusCode::NOT_FOUND, "Only images and videos are shown here.");
+        }
+        Ok(MessageFile::Away { .. }) => {
+            return text(StatusCode::NOT_FOUND, "That file is not on this device.");
+        }
+        Ok(MessageFile::Text) => return text(StatusCode::NOT_FOUND, "That message is text."),
     };
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let mut file = match File::open(&path) {
@@ -111,12 +125,24 @@ fn local_file(core: &SelfEcho, id: &str, range: Option<&str>) -> Response<Vec<u8
         Ok(metadata) => metadata.len(),
         Err(e) => return text(StatusCode::NOT_FOUND, &format!("Could not read {name}: {e}")),
     };
-    let Some(span) = span(range, size) else {
-        return Response::builder()
-            .status(StatusCode::RANGE_NOT_SATISFIABLE)
-            .header(header::CONTENT_RANGE, format!("bytes */{size}"))
-            .body(Vec::new())
-            .expect("a response with valid headers");
+    let span = match span(range, size, kind) {
+        Ok(span) => span,
+        Err(Refusal::Unsatisfiable) => {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                .body(Vec::new())
+                .expect("a response with valid headers");
+        }
+        Err(Refusal::TooLarge) => {
+            let shown = IMAGE_LIMIT / (1024 * 1024);
+            return text(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!(
+                    "{name} is larger than {shown} MB, too large to show here. Open it instead."
+                ),
+            );
+        }
     };
     let mut bytes = vec![0; span.len() as usize];
     let read = file.seek(SeekFrom::Start(span.start)).and_then(|_| file.read_exact(&mut bytes));
@@ -137,32 +163,28 @@ fn local_file(core: &SelfEcho, id: &str, range: Option<&str>) -> Response<Vec<u8
     response.body(bytes).expect("a response with valid headers")
 }
 
-/// The local file of an image or video message so the viewer can render full resolution images and
-/// play videos.
-fn local_file_path(core: &SelfEcho, id: &str) -> Result<PathBuf, Response<Vec<u8>>> {
-    for filter in [Filter::Images, Filter::Videos] {
-        let mut before = None;
-        loop {
-            let page =
-                core.messages(Conversation::All, filter, before, PAGE).map_err(failure)?;
-            if let Some(message) = page.messages.iter().find(|message| message.id == id) {
-                return match &message.content {
-                    Content::File { file } => match &file.here {
-                        Here::Yes { path } => Ok(PathBuf::from(path)),
-                        _ => Err(text(StatusCode::NOT_FOUND, "That file is not on this device.")),
-                    },
-                    Content::Text { .. } => {
-                        Err(text(StatusCode::NOT_FOUND, "That message is text."))
-                    }
-                };
-            }
-            if !page.has_older {
-                break;
-            }
-            before = page.messages.first().map(|message| message.id.clone());
-        }
-    }
-    Err(text(StatusCode::NOT_FOUND, "That file is no longer here."))
+/// What a message has for a reader of its file on this device: the viewer here, and text
+/// recognition.
+pub enum MessageFile {
+    Here {
+        path: PathBuf,
+        kind: FileKind,
+    },
+    /// A file that is not on this device now.
+    Away {
+        kind: FileKind,
+    },
+    Text,
+}
+
+pub fn message_file(core: &SelfEcho, id: String) -> Result<MessageFile, SelfEchoError> {
+    Ok(match core.message(id)?.content {
+        Content::Text { .. } => MessageFile::Text,
+        Content::File { file } => match file.here {
+            Here::Yes { path } => MessageFile::Here { path: PathBuf::from(path), kind: file.kind },
+            _ => MessageFile::Away { kind: file.kind },
+        },
+    })
 }
 
 /// Bytes `start..start + len` of the file, and whether that answers a range.
@@ -179,18 +201,34 @@ impl Span {
     }
 }
 
-/// What to send of a file of `size` bytes for a `Range` header, at most `CHUNK` of it; `None`
-/// when the range cannot be served. One span only: a player never asks for several. Without a
-/// range a small file goes whole, and a large one as if from its start, since only a player
-/// asks for it.
-fn span(range: Option<&str>, size: u64) -> Option<Span> {
-    let Some(range) = range else {
-        return Some(if size <= CHUNK {
-            Span { start: 0, end: size, partial: false }
-        } else {
-            Span { start: 0, end: CHUNK, partial: true }
-        });
-    };
+#[derive(Debug, PartialEq, Eq)]
+enum Refusal {
+    Unsatisfiable,
+    TooLarge,
+}
+
+/// What to send of a file of `size` bytes. Without a `Range` header an image goes whole, since
+/// `<img>` asks for none and shows nothing of a part; a video goes whole when small, else from its
+/// start as if asked for, since only a player asks for it.
+fn span(range: Option<&str>, size: u64, kind: FileKind) -> Result<Span, Refusal> {
+    let whole = Span { start: 0, end: size, partial: false };
+    match range {
+        Some(range) => ranged(range, size).ok_or(Refusal::Unsatisfiable),
+        None if kind == FileKind::Image => {
+            if size <= IMAGE_LIMIT {
+                Ok(whole)
+            } else {
+                Err(Refusal::TooLarge)
+            }
+        }
+        None if size <= CHUNK => Ok(whole),
+        None => Ok(Span { start: 0, end: CHUNK, partial: true }),
+    }
+}
+
+/// At most `CHUNK` of what a `Range` header asks for; `None` when it cannot be served. One span
+/// only: a player never asks for several.
+fn ranged(range: &str, size: u64) -> Option<Span> {
     let (first, last) = range.trim().strip_prefix("bytes=")?.split_once('-')?;
     let (first, last) = (first.trim(), last.trim());
     let (start, end) = if first.is_empty() {
@@ -260,7 +298,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_previews_and_videos_of_messages_are_served() {
+    fn only_previews_and_files_of_messages_are_served() {
         let paths = [
             ("/preview/0123abcd", Some(Route::Preview("0123abcd".into()))),
             ("/file/0123abcd", Some(Route::File("0123abcd".into()))),
@@ -287,40 +325,47 @@ mod tests {
 
     #[test]
     fn ranges() {
+        use FileKind::{Image, Video};
         let large = 10 * CHUNK;
-        let part = |start, end| Some(Span { start, end, partial: true });
+        let part = |start, end| Ok(Span { start, end, partial: true });
+        let whole = |end| Ok(Span { start: 0, end, partial: false });
+        let unsatisfiable = || Err(Refusal::Unsatisfiable);
         let cases = [
+            ("no range, small video", None, 1000, Video, whole(1000)),
+            ("no range, large video", None, large, Video, part(0, CHUNK)),
+            ("no range, large image", None, large, Image, whole(large)),
             (
-                "no range, small file",
+                "no range, image past the limit",
                 None,
-                1000,
-                Some(Span { start: 0, end: 1000, partial: false }),
+                IMAGE_LIMIT + 1,
+                Image,
+                Err(Refusal::TooLarge),
             ),
-            ("no range, large file", None, large, part(0, CHUNK)),
-            ("from the start", Some("bytes=0-"), 1000, part(0, 1000)),
-            ("from the start of a large file", Some("bytes=0-"), large, part(0, CHUNK)),
-            ("a closed range is inclusive", Some("bytes=100-199"), 1000, part(100, 200)),
-            ("an end past the file", Some("bytes=900-5000"), 1000, part(900, 1000)),
-            ("a seek near the end", Some("bytes=999-"), 1000, part(999, 1000)),
-            ("the last bytes", Some("bytes=-100"), 1000, part(900, 1000)),
-            ("more last bytes than the file has", Some("bytes=-5000"), 1000, part(0, 1000)),
-            ("a range far into a large file", Some("bytes=7-"), large, part(7, 7 + CHUNK)),
-            ("spaces", Some(" bytes= 5 - 9 "), 1000, part(5, 10)),
-            ("past the end", Some("bytes=1000-"), 1000, None),
-            ("backwards", Some("bytes=500-100"), 1000, None),
-            ("an empty file", Some("bytes=0-"), 0, None),
-            ("several ranges", Some("bytes=0-1,5-6"), 1000, None),
-            ("another unit", Some("items=0-1"), 1000, None),
-            ("no number", Some("bytes=-"), 1000, None),
-            ("not a number", Some("bytes=a-b"), 1000, None),
+            ("a range of a large image", Some("bytes=0-"), large, Image, part(0, CHUNK)),
+            ("from the start", Some("bytes=0-"), 1000, Video, part(0, 1000)),
+            ("from the start of a large file", Some("bytes=0-"), large, Video, part(0, CHUNK)),
+            ("a closed range is inclusive", Some("bytes=100-199"), 1000, Video, part(100, 200)),
+            ("an end past the file", Some("bytes=900-5000"), 1000, Video, part(900, 1000)),
+            ("a seek near the end", Some("bytes=999-"), 1000, Video, part(999, 1000)),
+            ("the last bytes", Some("bytes=-100"), 1000, Video, part(900, 1000)),
+            ("more last bytes than the file has", Some("bytes=-5000"), 1000, Video, part(0, 1000)),
+            ("a range far into a large file", Some("bytes=7-"), large, Video, part(7, 7 + CHUNK)),
+            ("spaces", Some(" bytes= 5 - 9 "), 1000, Video, part(5, 10)),
+            ("past the end", Some("bytes=1000-"), 1000, Video, unsatisfiable()),
+            ("backwards", Some("bytes=500-100"), 1000, Video, unsatisfiable()),
+            ("an empty file", Some("bytes=0-"), 0, Video, unsatisfiable()),
+            ("several ranges", Some("bytes=0-1,5-6"), 1000, Video, unsatisfiable()),
+            ("another unit", Some("items=0-1"), 1000, Video, unsatisfiable()),
+            ("no number", Some("bytes=-"), 1000, Video, unsatisfiable()),
+            ("not a number", Some("bytes=a-b"), 1000, Video, unsatisfiable()),
         ];
-        for (label, range, size, expected) in cases {
-            assert_eq!(span(range, size), expected, "{label}");
+        for (label, range, size, kind, expected) in cases {
+            assert_eq!(span(range, size, kind), expected, "{label}");
         }
     }
 
     #[test]
-    fn video_types() {
+    fn media_types() {
         let cases = [
             ("shot.png", "image/png"),
             ("photo.JPG", "image/jpeg"),

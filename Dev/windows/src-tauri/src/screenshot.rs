@@ -5,10 +5,12 @@ use crate::clock::LocalTime;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, ExtendedColorType, ImageEncoder};
+use image::{DynamicImage, ExtendedColorType, ImageEncoder, RgbaImage};
+use selfecho_core::api::{screenshot_jpeg_quality, ScreenshotPreset};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use tauri::AppHandle;
 
 #[cfg(windows)]
 mod native;
@@ -21,17 +23,6 @@ pub enum ScreenshotScale {
     Native,
     /// Downscale cleanly to 1x logical dimensions to shrink file size.
     Logical1x,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub enum ScreenshotPreset {
-    #[default]
-    Lossless,
-    High,
-    Balanced,
-    Compact,
-    Custom,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -50,8 +41,12 @@ impl Default for ScreenshotSettings {
     fn default() -> Self {
         Self {
             scale: ScreenshotScale::Native,
-            preset: ScreenshotPreset::Lossless,
-            jpeg_quality: 92,
+            preset: ScreenshotPreset::default(),
+            // A custom quality starts at High's, as on the Mac.
+            jpeg_quality: match screenshot_jpeg_quality(ScreenshotPreset::High, 0) {
+                Ok(Some(quality)) => quality,
+                other => unreachable!("High is JPEG at a quality of its own, not {other:?}"),
+            },
             auto_ocr_screenshots: true,
             auto_ocr_pasted_images: true,
             ocr_language: None,
@@ -59,34 +54,17 @@ impl Default for ScreenshotSettings {
     }
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
 impl ScreenshotSettings {
-    pub fn is_lossless(&self) -> bool {
-        self.preset == ScreenshotPreset::Lossless
+    /// JPEG at this quality, or `None` for PNG.
+    pub fn jpeg(&self) -> Result<Option<u8>, String> {
+        screenshot_jpeg_quality(self.preset, self.jpeg_quality).map_err(|e| e.to_string())
     }
 
-    pub fn effective_jpeg_quality(&self) -> u8 {
-        match self.preset {
-            ScreenshotPreset::High => 92,
-            ScreenshotPreset::Balanced => 80,
-            ScreenshotPreset::Compact => 65,
-            ScreenshotPreset::Lossless | ScreenshotPreset::Custom => self.jpeg_quality.clamp(60, 100),
-        }
-    }
-
-    pub fn extension(&self) -> &'static str {
-        if self.is_lossless() {
-            "png"
-        } else {
-            "jpg"
-        }
-    }
-
+    /// The custom quality is checked under every preset: it is what choosing Custom starts from.
     pub fn validate(&self) -> Result<(), String> {
-        if !(60..=100).contains(&self.jpeg_quality) {
-            return Err("JPEG quality must be between 60 and 100.".into());
-        }
-        Ok(())
+        screenshot_jpeg_quality(ScreenshotPreset::Custom, self.jpeg_quality)
+            .map_err(|e| e.to_string())?;
+        self.jpeg().map(|_| ())
     }
 
     pub fn read(path: &Path) -> Result<Self, String> {
@@ -114,9 +92,33 @@ impl ScreenshotSettings {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct EncodedScreenshot {
     pub bytes: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
     pub extension: &'static str,
+}
+
+/// The size with one pixel per logical pixel, when the settings ask for 1x on a scaled display;
+/// `None` keeps every physical pixel.
+fn logical_size(
+    width: u32,
+    height: u32,
+    dpi_scale: f32,
+    scale: ScreenshotScale,
+) -> Option<(u32, u32)> {
+    if scale != ScreenshotScale::Logical1x || dpi_scale <= 1.01 {
+        return None;
+    }
+    let shrink = |side: u32| ((side as f32 / dpi_scale).round() as u32).max(1);
+    Some((shrink(width), shrink(height)))
+}
+
+/// The pixels at the scale the settings ask for, as Copy puts them on the clipboard.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn scaled(image: RgbaImage, dpi_scale: f32, scale: ScreenshotScale) -> RgbaImage {
+    match logical_size(image.width(), image.height(), dpi_scale, scale) {
+        Some((width, height)) => {
+            image::imageops::resize(&image, width, height, FilterType::Lanczos3)
+        }
+        None => image,
+    }
 }
 
 /// Encodes a captured image honoring native HiDPI vs 1x logical scale and PNG/JPEG quality.
@@ -126,41 +128,49 @@ pub fn encode(
     dpi_scale: f32,
     settings: &ScreenshotSettings,
 ) -> Result<EncodedScreenshot, String> {
-    let prepared = if settings.scale == ScreenshotScale::Logical1x && dpi_scale > 1.01 {
-        let w = ((image.width() as f32 / dpi_scale).round() as u32).max(1);
-        let h = ((image.height() as f32 / dpi_scale).round() as u32).max(1);
-        image.resize_exact(w, h, FilterType::Lanczos3)
-    } else {
-        image.clone()
+    let jpeg = settings.jpeg()?;
+    let rgb = match logical_size(image.width(), image.height(), dpi_scale, settings.scale) {
+        Some((width, height)) => {
+            image.resize_exact(width, height, FilterType::Lanczos3).into_rgb8()
+        }
+        None => image.to_rgb8(),
     };
-    let rgb = prepared.to_rgb8();
     let (width, height) = (rgb.width(), rgb.height());
     let mut bytes = Vec::new();
-    if settings.is_lossless() {
-        PngEncoder::new(&mut bytes)
-            .write_image(rgb.as_raw(), width, height, ExtendedColorType::Rgb8)
-            .map_err(|e| format!("Could not encode PNG screenshot: {e}"))?;
-    } else {
-        JpegEncoder::new_with_quality(&mut bytes, settings.effective_jpeg_quality())
-            .write_image(rgb.as_raw(), width, height, ExtendedColorType::Rgb8)
-            .map_err(|e| format!("Could not encode JPEG screenshot: {e}"))?;
-    }
-    Ok(EncodedScreenshot { bytes, width, height, extension: settings.extension() })
+    let extension = match jpeg {
+        None => {
+            PngEncoder::new(&mut bytes)
+                .write_image(rgb.as_raw(), width, height, ExtendedColorType::Rgb8)
+                .map_err(|e| format!("Could not encode PNG screenshot: {e}"))?;
+            "png"
+        }
+        Some(quality) => {
+            JpegEncoder::new_with_quality(&mut bytes, quality)
+                .write_image(rgb.as_raw(), width, height, ExtendedColorType::Rgb8)
+                .map_err(|e| format!("Could not encode JPEG screenshot: {e}"))?;
+            "jpg"
+        }
+    };
+    Ok(EncodedScreenshot { bytes, extension })
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn filename(time: LocalTime, extension: &str) -> String {
     let LocalTime { year, month, day, hour, minute, second } = time;
-    format!("Screenshot {year:04}-{month:02}-{day:02} at {hour:02}.{minute:02}.{second:02}.{extension}")
+    format!(
+        "Screenshot {year:04}-{month:02}-{day:02} at {hour:02}.{minute:02}.{second:02}.{extension}"
+    )
 }
 
 static STATE: Mutex<Option<(PathBuf, ScreenshotSettings)>> = Mutex::new(None);
 
-pub fn init(dir: PathBuf) -> Result<(), String> {
+pub fn init(app: &AppHandle, dir: PathBuf) {
     let path = dir.join("screenshot.json");
-    let settings = ScreenshotSettings::read(&path).unwrap_or_default();
+    let settings = ScreenshotSettings::read(&path).unwrap_or_else(|error| {
+        crate::resident::problem(app, format!("{error} Using the default screenshot settings."));
+        ScreenshotSettings::default()
+    });
     *STATE.lock().expect("screenshot settings lock") = Some((path, settings));
-    Ok(())
 }
 
 pub fn current_settings() -> ScreenshotSettings {
@@ -182,12 +192,12 @@ pub fn update_settings(next: ScreenshotSettings) -> Result<ScreenshotSettings, S
 }
 
 #[cfg(windows)]
-pub fn start_capture(app: &tauri::AppHandle) {
+pub fn start_capture(app: &AppHandle) {
     native::start_capture(app);
 }
 
 #[cfg(not(windows))]
-pub fn start_capture(app: &tauri::AppHandle) {
+pub fn start_capture(app: &AppHandle) {
     crate::resident::problem(app, "Screenshot capture is available on Windows.".into());
 }
 
@@ -201,7 +211,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("screenshot.json");
         let defaults = ScreenshotSettings::read(&path).unwrap();
-        assert!(defaults.is_lossless());
+        assert_eq!(defaults.jpeg(), Ok(None));
         assert_eq!(defaults.scale, ScreenshotScale::Native);
         defaults.save(&path).unwrap();
         assert_eq!(ScreenshotSettings::read(&path).unwrap(), defaults);
@@ -209,15 +219,21 @@ mod tests {
         let img = DynamicImage::ImageRgb8(RgbImage::from_fn(400, 240, |x, y| {
             Rgb([((x * 7) % 255) as u8, ((y * 13) % 255) as u8, ((x + y) % 255) as u8])
         }));
+        let size = |shot: &EncodedScreenshot| {
+            let decoded = image::load_from_memory(&shot.bytes).unwrap();
+            (decoded.width(), decoded.height())
+        };
         let native_png = encode(&img, 2.0, &defaults).unwrap();
-        assert_eq!((native_png.width, native_png.height, native_png.extension), (400, 240, "png"));
+        assert_eq!((size(&native_png), native_png.extension), ((400, 240), "png"));
         assert!(native_png.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
 
         let logical = ScreenshotSettings { scale: ScreenshotScale::Logical1x, ..defaults.clone() };
         let half = encode(&img, 2.0, &logical).unwrap();
-        assert_eq!((half.width, half.height), (200, 120));
+        assert_eq!(size(&half), (200, 120));
 
         let high = ScreenshotSettings { preset: ScreenshotPreset::High, ..defaults.clone() };
+        let unusable = ScreenshotSettings { jpeg_quality: 5, ..high.clone() };
+        assert!(unusable.validate().is_err(), "a custom quality out of range under another preset");
         let compact = ScreenshotSettings { preset: ScreenshotPreset::Compact, ..defaults };
         let j_high = encode(&img, 2.0, &high).unwrap();
         let j_compact = encode(&img, 2.0, &compact).unwrap();

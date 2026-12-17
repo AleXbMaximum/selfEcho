@@ -60,8 +60,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# The COM interfaces windows-sys does not have: the firewall's and the network list's, and the
-# shell's thumbnails and properties of a video. 0.62 is the release that goes with windows-sys 0.61.
+# The COM and WinRT interfaces windows-sys does not have: the firewall's and the network list's,
+# the shell's thumbnails and properties of a video, and text recognition (`Windows.Media.Ocr`) with
+# the bitmaps and buffers it reads. 0.62 is the release that goes with windows-sys 0.61.
 windows = { version = "0.62", features = [
     "Foundation",
     "Foundation_Collections",

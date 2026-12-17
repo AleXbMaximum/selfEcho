@@ -56,7 +56,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let data_dir = launch.data_dir(&handle)?;
             resident::start(&handle)?;
-            screenshot::init(data_dir.clone())?;
+            screenshot::init(&handle, data_dir.clone());
             hotkeys::start(&handle, data_dir.clone())?;
             #[cfg(windows)]
             launchers::start(&handle, data_dir, launch.at_login)?;
