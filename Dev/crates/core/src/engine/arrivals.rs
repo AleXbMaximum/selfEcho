@@ -18,6 +18,7 @@ impl Engine {
             return Ok(());
         }
         let mut added = Vec::new();
+        let mut recalled = Vec::new();
         let mut touched = BTreeSet::new();
         let (mut devices, mut retention) = (Vec::new(), false);
         for entry in entries {
@@ -27,13 +28,18 @@ impl Engine {
                 // Read back through what this device shows, which leaves out a direct message
                 // between two others.
                 Some(Body::Text(_) | Body::DirectText { .. }) => added.push(entry.id),
+                Some(Body::Recall(id)) => recalled.push(id.to_string()),
                 Some(Body::File(file)) => {
                     added.push(entry.id);
-                    self.want_if_automatic(&file, entry.at)?;
+                    if self.store.message(self.me, entry.id).map_err(failed)?.is_some() {
+                        self.want_if_automatic(&file, entry.at)?;
+                    }
                 }
                 Some(Body::DirectFile { to, file }) => {
                     added.push(entry.id);
-                    if shown_to(entry.id.author, Some(to), self.me) {
+                    if shown_to(entry.id.author, Some(to), self.me)
+                        && self.store.message(self.me, entry.id).map_err(failed)?.is_some()
+                    {
                         self.want_if_automatic(&file, entry.at)?;
                     }
                 }
@@ -58,6 +64,13 @@ impl Engine {
             self.events.send(Event::Added { messages });
         }
         self.changed(touched)?;
+        if !recalled.is_empty() {
+            self.expired(recalled);
+            let engine = Arc::clone(self);
+            self.runtime.spawn_blocking(move || {
+                engine.report(engine.clean_recalls());
+            });
+        }
         if retention {
             self.clean_soon();
         }

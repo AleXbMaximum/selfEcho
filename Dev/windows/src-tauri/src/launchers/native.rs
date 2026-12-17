@@ -7,9 +7,10 @@ use super::{
 };
 use crate::resident;
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
     path::PathBuf,
     ptr::{null, null_mut},
+    time::Instant,
 };
 use tauri::{AppHandle, Manager};
 use windows_sys::{
@@ -22,6 +23,7 @@ use windows_sys::{
             Controls::WM_MOUSELEAVE,
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::*,
+            Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
             WindowsAndMessaging::*,
         },
     },
@@ -32,6 +34,17 @@ thread_local! {
     static DESKTOP: OnceCell<Desktop> = const { OnceCell::new() };
 }
 
+const ANIMATION: usize = 1;
+
+#[derive(Clone, Copy)]
+struct Motion {
+    from: Area,
+    to: Area,
+    start: Instant,
+    side: Side,
+    size: i32,
+}
+
 struct Desktop {
     app: AppHandle,
     path: PathBuf,
@@ -40,7 +53,9 @@ struct Desktop {
     edge: HWND,
     press: Cell<Option<POINT>>,
     dragging: Cell<bool>,
+    grab_offset: Cell<POINT>,
     expanded: Cell<bool>,
+    motion: Cell<Option<Motion>>,
     last_frame: Cell<Option<Area>>,
 }
 
@@ -58,7 +73,9 @@ pub fn start(app: &AppHandle, dir: PathBuf, at_login: bool) -> Result<(), String
         edge: create(true)?,
         press: Cell::new(None),
         dragging: Cell::new(false),
+        grab_offset: Cell::new(POINT::default()),
         expanded: Cell::new(false),
+        motion: Cell::new(None),
         last_frame: Cell::new(None),
     };
     DESKTOP.with(|slot| {
@@ -169,6 +186,7 @@ impl Desktop {
         }
         self.prefs.set(next);
         if !locations.edge {
+            self.stop_motion();
             unsafe {
                 ShowWindow(self.edge, SW_HIDE);
             }
@@ -177,37 +195,93 @@ impl Desktop {
     }
 
     fn show_edge(&self, anchor: Anchor) -> Result<(), String> {
-        self.draw(anchor, false)?;
+        let (area, size) = screen(anchor.display)?;
+        self.stop_motion();
+        self.expanded.set(false);
+        self.render(area.frame(anchor, size, false), size, anchor.side)?;
         unsafe {
+            DragAcceptFiles(self.edge, 1);
             ShowWindow(self.edge, SW_SHOWNOACTIVATE);
         }
         Ok(())
     }
 
+    fn stop_motion(&self) {
+        if self.motion.take().is_some() {
+            unsafe {
+                KillTimer(self.edge, ANIMATION);
+            }
+        }
+    }
+
     fn draw(&self, anchor: Anchor, expanded: bool) -> Result<(), String> {
         let (area, size) = screen(anchor.display)?;
-        let frame = area.frame(anchor, size, expanded);
+        let to = area.frame(anchor, size, expanded);
+        self.stop_motion();
+        self.expanded.set(expanded);
+        let mut animate = 0i32;
+        let enabled = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                (&mut animate as *mut i32).cast(),
+                0,
+            )
+        };
+        if let Some(from) = self.last_frame.get() {
+            if enabled != 0
+                && animate != 0
+                && from != to
+                && from.width.max(from.height) == size
+                && unsafe { SetTimer(self.edge, ANIMATION, 12, None) } != 0
+            {
+                self.motion.set(Some(Motion {
+                    from,
+                    to,
+                    size,
+                    start: Instant::now(),
+                    side: anchor.side,
+                }));
+                return Ok(());
+            }
+        }
+        self.render(to, size, anchor.side)
+    }
+
+    fn step(&self) -> Result<(), String> {
+        let Some(m) = self.motion.get() else { return Ok(()) };
+        let frame = m.from.towards(m.to, m.start.elapsed().as_secs_f64() / 0.18);
+        let result = self.render(frame, m.size, m.side);
+        if result.is_err() || frame == m.to {
+            self.stop_motion();
+        }
+        result
+    }
+
+    fn render(&self, frame: Area, size: i32, side: Side) -> Result<(), String> {
+        if self.last_frame.get() == Some(frame) {
+            return Ok(());
+        }
         let source = POINT {
-            x: if anchor.side == Side::Left { size - frame.width } else { 0 },
-            y: if anchor.side == Side::Top { size - frame.height } else { 0 },
+            x: if side == Side::Left { size - frame.width } else { 0 },
+            y: if side == Side::Top { size - frame.height } else { 0 },
         };
         // The full icon follows a drag without decoding or rescaling the image on every move.
-        if expanded
-            && self.expanded.get()
-            && self.last_frame.get().is_some_and(|last| last.width == size)
+        if frame.width == size
+            && frame.height == size
+            && self.last_frame.get().is_some_and(|last| last.width == size && last.height == size)
         {
-            if self.last_frame.get() != Some(frame)
-                && unsafe {
-                    SetWindowPos(
-                        self.edge,
-                        null_mut(),
-                        frame.x,
-                        frame.y,
-                        0,
-                        0,
-                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
-                    )
-                } == 0
+            if unsafe {
+                SetWindowPos(
+                    self.edge,
+                    null_mut(),
+                    frame.x,
+                    frame.y,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+                )
+            } == 0
             {
                 return Err(failed());
             }
@@ -215,19 +289,29 @@ impl Desktop {
             paint(self.edge, frame, size, source)?;
         }
         self.last_frame.set(Some(frame));
-        self.expanded.set(expanded);
         Ok(())
     }
 
-    fn edge_event(&self, msg: u32) -> Result<(), String> {
+    fn edge_event(&self, msg: u32, w: WPARAM) -> Result<(), String> {
         let mut prefs = self.prefs.get();
         let mut point = POINT::default();
-        if matches!(msg, WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP)
+        if matches!(msg, WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_CONTEXTMENU)
             && unsafe { GetCursorPos(&mut point) } == 0
         {
             return Err(failed());
         }
         match msg {
+            WM_TIMER if w == ANIMATION => self.step()?,
+            WM_CONTEXTMENU => popup(&self.app, self.edge, point)?,
+            WM_DROPFILES => {
+                let drop = w as HDROP;
+                let paths = dropped_paths(drop);
+                unsafe {
+                    DragFinish(drop);
+                }
+                resident::send_dropped(&self.app, paths?);
+                self.draw(prefs.anchor, false)?;
+            }
             WM_LBUTTONDOWN => {
                 self.press.set(Some(point));
                 unsafe {
@@ -243,9 +327,25 @@ impl Desktop {
                     {
                         return Ok(());
                     }
-                    self.dragging.set(true);
-                    let (area, _) = screen(Some((point.x, point.y)))?;
-                    return self.draw(area.nearest(point.x, point.y), true);
+                    self.stop_motion();
+                    let (_, size) = screen(Some((point.x, point.y)))?;
+                    if !self.dragging.replace(true) {
+                        let frame = self.last_frame.get().ok_or("The shortcut has no position.")?;
+                        let side = prefs.anchor.side;
+                        let x =
+                            if side == Side::Left { frame.x + frame.width - size } else { frame.x };
+                        let y =
+                            if side == Side::Top { frame.y + frame.height - size } else { frame.y };
+                        self.grab_offset.set(POINT { x: start.x - x, y: start.y - y });
+                    }
+                    let offset = self.grab_offset.get();
+                    let frame = Area {
+                        x: point.x - offset.x.clamp(0, size - 1),
+                        y: point.y - offset.y.clamp(0, size - 1),
+                        width: size,
+                        height: size,
+                    };
+                    return self.render(frame, size, prefs.anchor.side);
                 }
                 if !self.expanded.get() {
                     let mut track = TRACKMOUSEEVENT {
@@ -260,7 +360,9 @@ impl Desktop {
                     self.draw(prefs.anchor, true)?;
                 }
             }
-            WM_MOUSELEAVE if self.press.get().is_none() => self.draw(prefs.anchor, false)?,
+            WM_MOUSELEAVE if self.press.get().is_none() && self.expanded.get() => {
+                self.draw(prefs.anchor, false)?
+            }
             WM_LBUTTONUP if self.press.take().is_some() => {
                 unsafe {
                     ReleaseCapture();
@@ -291,6 +393,63 @@ impl Desktop {
         }
         Ok(())
     }
+}
+
+fn dropped_paths(drop: HDROP) -> Result<Vec<String>, String> {
+    let count = unsafe { DragQueryFileW(drop, u32::MAX, null_mut(), 0) };
+    if count == 0 {
+        return Err("No files were dropped on selfEcho.".into());
+    }
+    let mut paths = Vec::new();
+    for i in 0..count {
+        let len = unsafe { DragQueryFileW(drop, i, null_mut(), 0) };
+        if !(1..32768).contains(&len) {
+            return Err("Windows could not read a dropped file name.".into());
+        }
+        let mut path = vec![0; len as usize + 1];
+        if unsafe { DragQueryFileW(drop, i, path.as_mut_ptr(), len + 1) } != len {
+            return Err("Windows could not read a dropped file name.".into());
+        }
+        paths.push(
+            String::from_utf16(&path[..len as usize])
+                .map_err(|_| "A dropped file name is not valid Unicode.")?,
+        );
+    }
+    Ok(paths)
+}
+
+fn popup(app: &AppHandle, hwnd: HWND, point: POINT) -> Result<(), String> {
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return Err(failed());
+        }
+        for (i, (_, title)) in resident::SHORTCUTS.iter().enumerate() {
+            let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+            if AppendMenuW(menu, MF_STRING, i + 1, title.as_ptr()) == 0 {
+                let error = failed();
+                DestroyMenu(menu);
+                return Err(error);
+            }
+        }
+        SetForegroundWindow(hwnd);
+        let choice = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        );
+        DestroyMenu(menu);
+        if choice > 0 {
+            if let Some((id, _)) = resident::SHORTCUTS.get(choice as usize - 1) {
+                resident::shortcut(app, id);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn failed() -> String {
@@ -362,6 +521,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             && matches!(
                 msg,
                 WM_LBUTTONDOWN
+                    | WM_CONTEXTMENU
+                    | WM_TIMER
+                    | WM_DROPFILES
                     | WM_MOUSEMOVE
                     | WM_MOUSELEAVE
                     | WM_LBUTTONUP
@@ -371,7 +533,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     | WM_DPICHANGED
             )
         {
-            if let Err(error) = desktop.edge_event(msg) {
+            if let Err(error) = desktop.edge_event(msg, w) {
                 resident::problem(&desktop.app, error);
             }
             return true;
@@ -405,6 +567,21 @@ fn screen(point: Option<(i32, i32)>) -> Result<(Area, i32), String> {
     Ok((area, size))
 }
 
+fn icon(size: i32) -> Result<image::RgbaImage, String> {
+    let mut pixels = image::load_from_memory(include_bytes!("../../icons/128x128.png"))
+        .map_err(|e| format!("Could not read the selfEcho icon. {e}"))?
+        .resize_exact(size as u32, size as u32, image::imageops::FilterType::Triangle)
+        .into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        // Windows expects premultiplied BGRA. Completely clear pixels pass the mouse through,
+        // which would make the icon repeatedly collapse and expand at its transparent margin.
+        let [r, g, b, a] = pixel.0;
+        let multiply = |c: u8| (u16::from(c) * u16::from(a) / 255) as u8;
+        pixel.0 = [multiply(b), multiply(g), multiply(r), a.max(1)];
+    }
+    Ok(pixels)
+}
+
 /// A cropped layered window leaves the other half free for clicks on an adjacent monitor.
 fn paint(hwnd: HWND, frame: Area, size: i32, source: POINT) -> Result<(), String> {
     let position = POINT { x: frame.x, y: frame.y };
@@ -426,17 +603,17 @@ fn paint(hwnd: HWND, frame: Area, size: i32, source: POINT) -> Result<(), String
         },
         ..Default::default()
     };
-    let mut pixels = image::load_from_memory(include_bytes!("../../icons/128x128.png"))
-        .map_err(|e| format!("Could not read the selfEcho icon. {e}"))?
-        .resize_exact(size as u32, size as u32, image::imageops::FilterType::Triangle)
-        .into_rgba8();
-    for pixel in pixels.pixels_mut() {
-        // Windows expects premultiplied BGRA. Completely clear pixels pass the mouse through,
-        // which would make the icon repeatedly collapse and expand at its transparent margin.
-        let [r, g, b, a] = pixel.0;
-        let multiply = |c: u8| (u16::from(c) * u16::from(a) / 255) as u8;
-        pixel.0 = [multiply(b), multiply(g), multiply(r), a.max(1)];
+    thread_local! {
+        static ICON: RefCell<Option<image::RgbaImage>> = const { RefCell::new(None) };
     }
+    // Release the cache borrow before UpdateLayeredWindow, which can reenter this thread.
+    let pixels = ICON.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.as_ref().is_none_or(|image| image.width() != size as u32) {
+            *cache = Some(icon(size)?);
+        }
+        Ok::<_, String>(cache.take().expect("icon just cached"))
+    })?;
     unsafe {
         let mut bits = null_mut();
         let bitmap = CreateDIBSection(null_mut(), &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
@@ -445,6 +622,7 @@ fn paint(hwnd: HWND, frame: Area, size: i32, source: POINT) -> Result<(), String
         }
         // A 32-bit row has no padding; this top-down DIB is exactly size * size * 4 bytes.
         std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
+        ICON.with(|cache| cache.replace(Some(pixels)));
         let dc = CreateCompatibleDC(null_mut());
         if dc.is_null() {
             let error = failed();

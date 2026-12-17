@@ -753,6 +753,7 @@ fn a_database_of_the_first_version_learns_direct_messages_and_videos() {
              ALTER TABLE messages DROP COLUMN to_device; ALTER TABLE messages DROP COLUMN file_kind;
              ALTER TABLE messages DROP COLUMN video_width; ALTER TABLE messages DROP COLUMN video_height;
              ALTER TABLE messages DROP COLUMN video_ms; ALTER TABLE messages DROP COLUMN video_poster;
+             DROP TABLE recalls;
              PRAGMA user_version = 1;",
         )
         .unwrap();
@@ -1036,4 +1037,53 @@ fn a_state_changes_only_from_the_one_that_was_read() {
     assert_eq!(store.local_file(hash).unwrap().unwrap().state, removed);
     assert!(store.change_file_state(hash, &removed, &FileState::Here).unwrap());
     assert_eq!(store.local_file(hash).unwrap().unwrap().state, FileState::Here);
+}
+
+#[test]
+fn recall_erases_search_and_relay_content_in_every_delivery_order() {
+    let target = eid(1, 1);
+    for batches in permutations(&[
+        lone(1, 1, &image_file(7, "notebook.jpg")),
+        lone(2, 2, &Body::ImageText { target, text: "blueprint".into() }),
+        lone(3, 3, &Body::Recall(target)),
+    ]) {
+        let (_dir, store) = open();
+        deliver(&store, &batches);
+        store.apply(&lone(4, 4, &Body::Recall(target))).unwrap();
+        assert!(store.message(ME, target).unwrap().is_none());
+        for word in ["notebook", "blueprint"] {
+            assert!(store.search(ME, word, 10).unwrap().is_empty());
+        }
+        for author in [1, 2] {
+            let batch = store.batch_after(dev(author), 0, usize::MAX).unwrap().unwrap();
+            assert!(batch.entries.is_empty());
+            assert_eq!(batch.upto, 1);
+        }
+    }
+}
+
+#[test]
+fn upgrading_folds_previously_unknown_recalls_and_resumes_pending_cleanup() {
+    let (dir, store) = open();
+    let path = dir.path().join("selfecho.db");
+    let target = eid(1, 1);
+    let mut unknown = lone(2, 2, &Body::Recall(target));
+    unknown.entries[0].kind = "future-recall".into();
+    deliver(&store, &[lone(1, 1, &plain_file(5, "note.txt")), unknown]);
+    assert!(store.message(ME, target).unwrap().is_some());
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE recalls; UPDATE entries SET kind = 'recall' WHERE kind = 'future-recall';
+         PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    let upgraded = Store::open(&path).unwrap();
+    assert!(upgraded.message(ME, target).unwrap().is_none());
+    let hash = FileHash([5; 32]);
+    assert_eq!(upgraded.pending_recalls(ME).unwrap(), [(target, hash)]);
+    upgraded.finish_recall(target).unwrap();
+    drop(upgraded);
+    assert!(Store::open(&path).unwrap().pending_recalls(ME).unwrap().is_empty());
 }

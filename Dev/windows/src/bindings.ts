@@ -34,6 +34,7 @@ export const commands = {
 	getFile: (hash: string) => __TAURI_INVOKE<null>("get_file", { hash }),
 	stopFile: (hash: string) => __TAURI_INVOKE<null>("stop_file", { hash }),
 	setKept: (message: string, kept: boolean) => __TAURI_INVOKE<null>("set_kept", { message, kept }),
+	recall: (message: string) => __TAURI_INVOKE<null>("recall", { message }),
 	removedFiles: () => __TAURI_INVOKE<RemovedFile[]>("removed_files"),
 	putBack: (hash: string) => __TAURI_INVOKE<null>("put_back", { hash }),
 	devices: () => __TAURI_INVOKE<Device[]>("devices"),
@@ -55,6 +56,7 @@ export const commands = {
 	activity: () => __TAURI_INVOKE<AsOf<Activity>>("activity"),
 	/**  Pauses or resumes receiving; the answer is the state after the change. */
 	setPaused: (paused: boolean) => __TAURI_INVOKE<boolean>("set_paused", { paused }),
+	quit: () => __TAURI_INVOKE<void>("quit"),
 	startAtLogin: () => __TAURI_INVOKE<boolean>("start_at_login"),
 	setStartAtLogin: (on: boolean) => __TAURI_INVOKE<null>("set_start_at_login", { on }),
 	launchers: () => __TAURI_INVOKE<Launchers>("launchers"),
@@ -237,8 +239,6 @@ export type HostEvent =
 { kind: "failed"; text: string } | 
 /**  From the core, numbered from 1 in the order the core sent them. */
 { kind: "core"; number: number; event: Event } | 
-/**  Receiving was paused or resumed from outside the window. */
-{ kind: "paused"; paused: boolean } | 
 /**  Show this place. One asked for while no page listened comes right after `subscribe`. */
 { kind: "go"; to: Place } | 
 /**  Something the host could not do, in words for the user. */
@@ -324,8 +324,8 @@ export type Page = {
 
 export type Phase = { kind: "opening" } | { kind: "ready"; paused: boolean } | { kind: "failed"; text: string };
 
-/**  Where the tray, or a click on a notification, sends the window. */
-export type Place = "chat" | "settings" | "addDevice";
+/**  Where a click on a notification sends the window. */
+export type Place = "chat";
 
 export type Platform = "mac" | "windows" | "iphone" | 
 /**  One that only a newer version of selfEcho knows. */

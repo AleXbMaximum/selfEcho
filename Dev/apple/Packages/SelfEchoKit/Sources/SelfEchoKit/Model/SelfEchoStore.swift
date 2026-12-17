@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SelfEchoCore
 import Observation
@@ -34,6 +35,10 @@ public final class SelfEchoStore {
     public private(set) var problems: [Problem] = []
     public private(set) var progress: [String: FileProgress] = [:]
     public private(set) var isPaused = false
+
+    public private(set) var expirationRevision = 0
+    private let expired = PassthroughSubject<Set<String>, Never>()
+    public var expirations: AnyPublisher<Set<String>, Never> { expired.eraseToAnyPublisher() }
 
     /// New messages, this device's included, in the order they arrived.
     @ObservationIgnored public var onAdded: (([Message]) -> Void)?
@@ -170,9 +175,9 @@ public final class SelfEchoStore {
     }
 
     /// Sends what a message says again, to `conversation`. A file goes by its content.
-    public func forward(_ id: String, to conversation: Conversation) throws {
-        let number = relay.lastNumber
-        let message = try core.forward(message: id, to: Self.recipient(of: conversation))
+    public func forward(_ id: String, to conversation: Conversation) async throws {
+        let to = Self.recipient(of: conversation)
+        let (message, number) = try await read { core in try core.forward(message: id, to: to) }
         place(message, asOf: number)
     }
 
@@ -182,6 +187,12 @@ public final class SelfEchoStore {
 
     public func stopFile(_ hash: String) throws {
         try core.stopFile(hash: hash)
+    }
+
+    public func recall(_ ids: [String]) async throws {
+        try await offMain { core in
+            for id in ids { try core.recall(message: id) }
+        }
     }
 
     public func setKept(_ message: Message, _ kept: Bool) throws {
@@ -259,6 +270,8 @@ public final class SelfEchoStore {
             timeline.change(messages, number: number)
             forgetFinishedProgress(messages)
         case .expired(let ids):
+            expired.send(Set(ids))
+            expirationRevision += 1
             timeline.expire(ids, number: number)
         case .devices:
             refreshDevices()

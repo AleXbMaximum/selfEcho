@@ -124,8 +124,16 @@ function messageMenu(store: Store, message: Message, tries: Attempts): MenuSecti
     run: () => tries.attempt(() => store.setKept(message, !message.kept)),
   });
   const sections: MenuSection[] = [{ items: first }];
-  const sendTo = sendToSection(store, store.carried(message.id));
+  const ids = store.carried(message.id);
+  const sendTo = sendToSection(store, ids);
   if (sendTo) sections.push(sendTo);
+  sections.push({
+    items: [{
+      label: ids.length > 1 ? "Recall " + counted(ids.length, "message", "messages") : "Recall",
+      icon: "recall",
+      run: () => void store.recall(ids),
+    }],
+  });
   return sections;
 }
 

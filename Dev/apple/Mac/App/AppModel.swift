@@ -18,14 +18,6 @@ final class MainNavigation {
     var attachRequest = 0
     /// Messages chosen together in the timeline.
     var selection = MessageSelection()
-    /// What the last drop or Send to did. A confirmation goes by itself; an error stays.
-    var notice: Notice?
-}
-
-struct Notice: Identifiable, Equatable {
-    let id = UUID()
-    let text: String
-    let isError: Bool
 }
 
 /// Opens the core once and holds the store every window and the menu bar item share.

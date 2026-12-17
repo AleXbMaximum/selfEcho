@@ -96,6 +96,7 @@ function ThisDevice({ settings }: { settings: DeviceSettings }) {
   const name = useChange(settings);
   const folder = useChange(settings);
   const saving = useChange(settings);
+  const session = useAttempt();
   const [draft, setDraft] = useState(settings.name);
   const [editing, setEditing] = useState(false);
   const [atLogin, setAtLogin] = useState<boolean | null>(null);
@@ -172,6 +173,14 @@ function ThisDevice({ settings }: { settings: DeviceSettings }) {
           />
         </Row>
       )}
+      <Row title="Receiving" error={session.error}>
+        <button type="button" className="button" onClick={() => session.attempt(() => store.setPaused(!store.paused))}>
+          {store.paused ? "Resume receiving" : "Pause receiving"}
+        </button>
+        <button type="button" className="button" onClick={() => session.attempt(() => store.host.commands.quit())}>
+          Quit selfEcho
+        </button>
+      </Row>
       <Row
         title={platform === "mac" ? "Start at login" : "Start with Windows"}
         description="Messages still arrive and notify while the window is closed."
@@ -224,7 +233,7 @@ function LauncherSettings() {
               onChange={(taskbar) => change({ ...locations, taskbar })}
             />
           </Row>
-          <Row title="Screen edge" description="Drag the icon to any screen edge. It stays half hidden until you hover over it.">
+          <Row title="Screen edge" description="Drag the icon to any edge. Drop files on it to send to all devices. Right-click for the menu.">
             <Switch
               label="Screen edge"
               checked={locations.edge}

@@ -50,6 +50,7 @@ impl Engine {
             )));
         }
         let (hash, stat) = selfecho_folder::hash::hash_file(&path).map_err(failed)?;
+        let _round = self.cleaning_lock();
         let known = self.store.local_file(hash).map_err(failed)?;
         // A copy selfEcho already has stays the one it serves, so sending a received file on does
         // not turn it into one that cleanup must leave alone.
@@ -69,6 +70,7 @@ impl Engine {
         let to = self.recipient(to)?;
         let (image, video) = checked_preview(preview)?;
         let hash = selfecho_folder::hash::hash_bytes(bytes);
+        let _round = self.cleaning_lock();
         let known = self.store.local_file(hash).map_err(failed)?;
         if !known.is_some_and(|file| file.state == FileState::Here && self.still_there(&file)) {
             let folder = self.folder();
@@ -89,6 +91,7 @@ impl Engine {
 
     pub fn forward(&self, id: EntryId, to: Option<&str>) -> Result<Message> {
         let to = self.recipient(to)?;
+        let _round = self.cleaning_lock();
         let message = self.store.message(self.me, id).map_err(failed)?;
         let message = message
             .ok_or_else(|| SelfEchoError::NotFound("That message is no longer here.".into()))?;
@@ -170,6 +173,15 @@ impl Engine {
             .ok_or_else(|| failed("the message just sent could not be read back"))?;
         self.events.send(Event::Added { messages: vec![message.clone()] });
         Ok(message)
+    }
+
+    pub fn recall(&self, target: EntryId) -> Result<()> {
+        if self.store.message(self.me, target).map_err(failed)?.is_none() {
+            return Err(SelfEchoError::NotFound("That message is no longer here.".into()));
+        }
+        self.write(&Body::Recall(target))?;
+        self.expired(vec![target.to_string()]);
+        self.clean_recalls()
     }
 
     pub fn set_kept(&self, message: EntryId, keep: bool) -> Result<()> {

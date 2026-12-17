@@ -47,10 +47,58 @@ impl Engine {
     fn clean(&self) -> Result<()> {
         let _round = self.cleaning_lock();
         let now = now_ms();
+        self.remove_recalled_files()?;
         self.delete_old_removed(now)?;
         self.remove_due_files(now)?;
         self.expire_messages(now)?;
         self.store.set_setting(key::CLEANED_DAY, &(now / days_ms(1))).map_err(failed)
+    }
+
+    pub(super) fn clean_recalls(&self) -> Result<()> {
+        let _round = self.cleaning_lock();
+        self.remove_recalled_files()
+    }
+
+    fn remove_recalled_files(&self) -> Result<()> {
+        for (id, hash) in self.store.pending_recalls(self.me).map_err(failed)? {
+            if let Err(error) = self.remove_recalled_copy(hash) {
+                self.problem(format!(
+                    "A message was recalled but its file could not be removed. {error}"
+                ));
+                continue;
+            }
+            self.store.finish_recall(id).map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// A forwarded or repeated attachment shares the same local copy. A sender's original
+    /// can stop being offered to peers, but only selfEcho's own unchanged copy may be moved.
+    pub(super) fn remove_recalled_copy(&self, hash: FileHash) -> Result<()> {
+        if self.store.has_message_with(self.me, hash).map_err(failed)? {
+            return Ok(());
+        }
+        self.cancel_recalled_transfer(hash)?;
+        let Some(file) = self.store.local_file(hash).map_err(failed)? else { return Ok(()) };
+        if file.state != FileState::Here {
+            return Ok(());
+        }
+        if file.origin != Origin::Ours || !matches!(file.place, Place::InFolder(_)) {
+            return self.file_is_gone(hash);
+        }
+        let path = self.path_of(&file);
+        let expected = Stat { size: file.size, modified_ms: file.modified_ms };
+        if selfecho_folder::stat(&path).map_err(failed)? != Some(expected) {
+            return self.file_is_gone(hash);
+        }
+        let (actual, _) = selfecho_folder::hash::hash_file(&path).map_err(failed)?;
+        if actual != hash {
+            return self.file_is_gone(hash);
+        }
+        if !self.store.has_message_with(self.me, hash).map_err(failed)? {
+            self.remove_file(&file, now_ms())?;
+        }
+        Ok(())
     }
 
     fn delete_old_removed(&self, now: u64) -> Result<()> {
@@ -174,10 +222,15 @@ impl Engine {
         let expired = self.store.expire_messages(self.me, before).map_err(failed)?;
         if !expired.is_empty() {
             let ids = expired.iter().map(ToString::to_string).collect();
-            self.events.send(Event::Expired { ids });
-            self.activity_changed();
+            self.expired(ids);
         }
         Ok(())
+    }
+
+    pub(super) fn expired(&self, ids: Vec<String>) {
+        self.events.send(Event::Expired { ids });
+        self.events.send(Event::Totals);
+        self.activity_changed();
     }
 
     /// Cards of these files show something new.

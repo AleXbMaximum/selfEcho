@@ -60,6 +60,7 @@ const paths = {
   ),
   text: <path d="M3.5 4V2.8h9V4M8 2.8v10.4M6.3 13.2h3.4" />,
   down: <path d="M8 3v10M3.8 8.8 8 13l4.2-4.2" />,
+  recall: <path d="M6 2 2 6l4 4M2 6h8a4 4 0 0 1 0 8H6" />,
   copy: (
     <>
       <rect x="5.5" y="5.5" width="8" height="8.5" rx="1" />

@@ -197,7 +197,7 @@ fn delete_entry(tx: &Transaction<'_>, id: EntryId) -> Result<()> {
     Ok(())
 }
 
-fn sweep_image_text(tx: &Transaction<'_>) -> Result<()> {
+pub(crate) fn sweep_image_text(tx: &Transaction<'_>) -> Result<()> {
     let candidates = {
         let mut stmt =
             tx.prepare("SELECT author, seq, body FROM entries WHERE kind = 'image-text'")?;
@@ -213,7 +213,14 @@ fn sweep_image_text(tx: &Transaction<'_>) -> Result<()> {
         let Some(Body::ImageText { target, .. }) = Body::decode("image-text", &body)? else {
             continue;
         };
-        if target.seq <= have_of(tx, target.author)? && !message_exists(tx, target)? {
+        if !message_exists(tx, target)?
+            && (target.seq <= have_of(tx, target.author)?
+                || tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM recalls WHERE author=?1 AND seq=?2)",
+                    params![target.author.as_bytes(), target.seq],
+                    |row| row.get::<_, bool>(0),
+                )?)
+        {
             delete_entry(tx, id)?;
             tx.execute(
                 "DELETE FROM image_text WHERE target_author = ?1 AND target_seq = ?2",

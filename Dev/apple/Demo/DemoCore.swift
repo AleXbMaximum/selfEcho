@@ -297,6 +297,11 @@ final class DemoCore: SelfEchoProtocol {
         emit(.changed(messages: updateFile(hash) { $0.here = .notSaved }))
     }
 
+    func recall(message: String) throws {
+        state.withLock { $0.messages.removeAll { $0.id == message } }
+        emit(.expired(ids: [message]), .totals)
+    }
+
     func setKept(message: String, kept: Bool) throws {
         let changed = state.withLock { state -> Message? in
             guard let index = state.messages.firstIndex(where: { $0.id == message }) else { return nil }

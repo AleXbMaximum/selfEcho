@@ -99,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func connect(_ store: SelfEchoStore) {
+        notifier?.follow(store)
         store.onAdded = { [weak self] messages in self?.added(messages) }
         networkWatcher = NetworkWatcher(core: store.core)
     }
@@ -223,18 +224,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// Sends to the open conversation, like a paste into the message field.
     @objc func sendClipboard() {
         guard let store = model.store else { return }
+        sendContents(to: store.timeline.conversation)
+    }
+
+    @objc func sendClipboardToAll() { sendContents(to: .all) }
+
+    private func sendContents(to conversation: Conversation) {
+        guard let store = model.store else { return }
         let contents = Pasteboard.read(.general)
-        let conversation = store.timeline.conversation
         Task {
             do {
                 try await Pasteboard.send(contents, with: store, to: conversation)
             } catch {
-                store.report(userMessage(for: error))
+                actions.report(userMessage(for: error))
             }
         }
     }
 
-    @objc func togglePause() {
+    func togglePause() {
         guard let store = model.store else { return }
         let pause = !store.isPaused
         Task {
@@ -286,6 +293,8 @@ final class MacActions {
     init(delegate: AppDelegate) {
         self.delegate = delegate
     }
+
+    func togglePause() { delegate?.togglePause() }
 
     func setLauncher(_ location: MacLaunchers.Location, enabled: Bool) {
         delegate?.editLaunchers { $0.set(location, enabled: enabled) }
@@ -341,25 +350,25 @@ final class MacActions {
         }
     }
 
-    /// Sends messages again to `target`, oldest first, and says how it went.
+    /// Forwards the selection oldest first.
     func forward(_ ids: [String], to target: Conversation) {
         guard let store = delegate?.model.store, !ids.isEmpty else { return }
         let name = store.device(of: target)?.name
-        for (index, id) in ids.enumerated() {
-            do {
-                try store.forward(id, to: target)
-            } catch {
-                fail(sent: index, of: ids.count, .messages, to: name, error)
-                return
+        Task {
+            for (index, id) in ids.enumerated() {
+                do {
+                    try await store.forward(id, to: target)
+                } catch {
+                    fail(sent: index, of: ids.count, .messages, to: name, error)
+                    return
+                }
             }
         }
-        confirm(Format.sent(ids.count, of: ids.count, .messages, to: name))
     }
 
-    /// Sends files dropped on a conversation's entry in the sidebar, and says how it went.
     func send(_ urls: [URL], to target: Conversation) {
         guard let store = delegate?.model.store, !urls.isEmpty else {
-            note(Notice(text: "Only files can be dropped here.", isError: true))
+            report("Only files can be dropped here.")
             return
         }
         let name = store.device(of: target)?.name
@@ -372,26 +381,18 @@ final class MacActions {
                     return
                 }
             }
-            confirm(Format.sent(urls.count, of: urls.count, .files, to: name))
         }
     }
 
     func report(_ text: String) {
-        note(Notice(text: text, isError: true))
-    }
-
-    private func confirm(_ text: String) {
-        note(Notice(text: text, isError: false))
+        delegate?.model.store?.report(text)
+        delegate?.showMain()
     }
 
     /// The error's own words, after what was sent before it.
     private func fail(sent: Int, of total: Int, _ what: Format.Sent, to name: String?, _ error: any Error) {
         let reason = userMessage(for: error)
         let text = sent == 0 ? reason : "\(Format.sent(sent, of: total, what, to: name)). \(reason)"
-        note(Notice(text: text, isError: true))
-    }
-
-    private func note(_ notice: Notice) {
-        delegate?.model.navigation.notice = notice
+        report(text)
     }
 }

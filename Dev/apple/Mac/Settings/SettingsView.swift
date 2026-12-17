@@ -62,6 +62,10 @@ struct DeviceSettingsForm: View {
                         Text("Folder")
                         Text("Everything you receive is saved here under its own name.")
                     }
+                    HStack {
+                        Button(store.isPaused ? "Resume receiving" : "Pause receiving") { actions.togglePause() }
+                        Button("Quit selfEcho") { NSApp.terminate(nil) }
+                    }
                     Toggle("Save images and files automatically", isOn: binding(\.saveFiles))
                     if settings.saveFiles {
                         Picker("Only files up to", selection: binding(\.saveLimit)) {
@@ -91,7 +95,7 @@ struct DeviceSettingsForm: View {
                     Text("Show selfEcho in one or more places")
                 } footer: {
                     if model.launchers.locations.contains(.screenEdge) {
-                        Text("Drag the icon to any screen edge. Click to open selfEcho or right-click for the menu.")
+                        Text("Drag the icon to any edge. Drop files on it to send to all devices. Right-click for the menu.")
                     }
                 }
                 Section {

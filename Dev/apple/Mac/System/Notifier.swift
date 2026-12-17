@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SelfEchoCore
 import SelfEchoKit
 @preconcurrency import UserNotifications
@@ -12,6 +13,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     private weak var delegate: AppDelegate?
     private var asked = false
+    private var pending = Set<String>()
+    private var expirations: AnyCancellable?
 
     init(delegate: AppDelegate) {
         self.delegate = delegate
@@ -24,9 +27,25 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         ])
     }
 
+    func follow(_ store: SelfEchoStore) {
+        expirations = store.expirations.sink { [weak self] ids in
+            self?.pending.subtract(ids)
+            Self.remove(Array(ids))
+        }
+    }
+
+    private static func remove(_ ids: [String]) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
     func post(_ messages: [Message], store: SelfEchoStore) {
         let requests = messages.map(Self.request)
+        let ids = requests.map(\.identifier)
+        pending.formUnion(ids)
         Task {
+            defer { pending.subtract(ids) }
             let center = UNUserNotificationCenter.current()
             do {
                 if !asked {
@@ -35,8 +54,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 } else if await center.notificationSettings().authorizationStatus != .authorized {
                     return
                 }
-                for request in requests {
+                for request in requests where pending.contains(request.identifier) {
                     try await center.add(request)
+                    if !pending.contains(request.identifier) { Self.remove([request.identifier]) }
                 }
             } catch let error as UNError where error.code == .notificationsNotAllowed {
                 // The user turned them off, which is not a problem to report.

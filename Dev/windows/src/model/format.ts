@@ -265,10 +265,7 @@ export function emptyTimeline(filter: Filter, deviceName: string | null) {
   return deviceName === null ? `No ${what} yet` : `No ${what} with ${deviceName} yet`;
 }
 
-/**
- * The confirmation after a drop or Send to: "Sent 2 messages to Lab PC", or "Sent 1 of 3 files to
- * everyone" when the rest failed. `to` is the recipient as `recipientName` words it.
- */
+/** How much went through before an error interrupted a batch. */
 export function sent(done: number, total: number, what: "messages" | "files", to: string) {
   const [one, many] = what === "messages" ? ["message", "messages"] : ["file", "files"];
   const count = done === total ? counted(total, one, many) : `${done} of ${counted(total, one, many)}`;

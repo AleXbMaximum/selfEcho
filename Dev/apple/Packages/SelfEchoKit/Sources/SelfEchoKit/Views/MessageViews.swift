@@ -136,6 +136,13 @@ public struct MessageView: View {
         Button(message.kept ? "Don't keep" : "Keep") {
             attempt($error) { try store.setKept(message, !message.kept) }
         }
+        Divider()
+        Button(ids.count > 1 ? "Recall \(Format.messageCount(ids.count))" : "Recall", role: .destructive) {
+            Task {
+                do { try await store.recall(ids) }
+                catch { store.report(userMessage(for: error)) }
+            }
+        }
     }
 }
 

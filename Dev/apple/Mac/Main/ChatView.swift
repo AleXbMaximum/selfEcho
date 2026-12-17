@@ -162,7 +162,6 @@ private struct TimelineScroll: View {
     }
 }
 
-/// Notices share the bottom bar so a growing draft or selection never covers them.
 struct ConversationBar: View {
     let store: SelfEchoStore
     let navigation: MainNavigation
@@ -172,10 +171,6 @@ struct ConversationBar: View {
     var body: some View {
         GlassEffectContainer(spacing: 8) {
             VStack(spacing: 10) {
-                if let notice = navigation.notice {
-                    NoticeView(notice: notice) { navigation.notice = nil }
-                        .glassEffectTransition(.materialize)
-                }
                 if navigation.search.isEmpty {
                     if !navigation.selection.isEmpty {
                         SelectionBar(store: store, navigation: navigation, actions: actions)
@@ -187,7 +182,6 @@ struct ConversationBar: View {
             .padding(.vertical, 12)
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: navigation.selection.isEmpty)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: navigation.notice)
     }
 }
 

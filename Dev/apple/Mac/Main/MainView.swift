@@ -36,6 +36,7 @@ struct MainView: View {
     let store: SelfEchoStore
     @Bindable var navigation: MainNavigation
     let actions: MacActions
+    @State private var quickLookID: String?
     @State private var quickLookURL: URL?
     @State private var previewing: Message?
     @State private var playing: PlayingVideo?
@@ -57,6 +58,11 @@ struct MainView: View {
         .searchable(text: $navigation.search, placement: .toolbar, prompt: "Messages, files, text in images")
         .searchFocused($searchFocused)
         .onChange(of: navigation.searchFocus) { searchFocused = true }
+        .onReceive(store.expirations) { ids in
+            if let id = previewing?.id, ids.contains(id) { previewing = nil }
+            if let id = playing?.id, ids.contains(id) { playing = nil }
+            if let id = quickLookID, ids.contains(id) { quickLookURL = nil }
+        }
         .quickLookPreview($quickLookURL)
         .sheet(item: $previewing) { message in
             MediaPreviewSheet(message: message, store: store)
@@ -85,6 +91,7 @@ struct MainView: View {
         Group {
             if !navigation.search.isEmpty {
                 SearchResultsView(store: store, words: navigation.search)
+                    .id(store.expirationRevision)
             } else {
                 ChatView(store: store, navigation: navigation, actions: actions)
             }
@@ -95,7 +102,7 @@ struct MainView: View {
             }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            if navigation.search.isEmpty || navigation.notice != nil {
+            if navigation.search.isEmpty {
                 ConversationBar(store: store, navigation: navigation, actions: actions)
             }
         }
@@ -162,6 +169,7 @@ struct MainView: View {
         if file.kind == .video {
             playing = PlayingVideo(message: message, file: file, url: URL(filePath: path))
         } else {
+            quickLookID = message.id
             quickLookURL = URL(filePath: path)
         }
     }
@@ -359,29 +367,6 @@ struct ErrorLine: View {
     var body: some View {
         GlassNoticeBanner(text: text, placement: placement, dismiss: dismiss)
             .padding(.horizontal, placement == .floating ? 16 : 0)
-    }
-}
-
-/// What a drop or Send to did: a confirmation that goes by itself, or an error until dismissed.
-struct NoticeView: View {
-    let notice: Notice
-    let dismiss: () -> Void
-
-    var body: some View {
-        if notice.isError {
-            ErrorLine(text: notice.text, placement: .floating, dismiss: dismiss)
-        } else {
-            Label(notice.text, systemImage: "checkmark.circle.fill")
-                .font(.callout.weight(.medium))
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .glassEffect(.regular, in: .capsule)
-                .task(id: notice.id) {
-                    AccessibilityNotification.Announcement(notice.text).post()
-                    try? await Task.sleep(for: .seconds(2.5))
-                    if !Task.isCancelled { dismiss() }
-                }
-        }
     }
 }
 

@@ -10,7 +10,7 @@ use selfecho_model::id::FileHash;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -118,26 +118,37 @@ impl Folder {
             if is_wanted || !entry.file_type().map_err(io("read", &path))?.is_file() {
                 continue;
             }
-            let file = match OpenOptions::new().read(true).write(true).open(&path) {
-                Ok(file) => file,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(io("open", &path)(e)),
-            };
-            match place::lock(&file) {
-                Ok(()) => {}
-                // A transfer or save is using it right now.
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
-                Err(e) => return Err(io("lock", &path)(e)),
-            }
-            // Deleted while the lock is held: a transfer that starts now must not get this file.
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(io("delete", &path)(e)),
-            }
+            remove_if_idle(&path)?;
         }
         Ok(())
     }
+
+    /// A cancellation must leave other transfers and concurrent saves alone.
+    pub fn discard_partial(&self, hash: FileHash) -> Result<()> {
+        let path = self.root.join(INCOMING_DIR).join(hash.to_string());
+        remove_if_idle(&path)
+    }
+}
+
+fn remove_if_idle(path: &Path) -> Result<()> {
+    let file = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io("open", path)(e)),
+    };
+    match place::lock(&file) {
+        Ok(()) => {}
+        // A transfer or save is using it right now.
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+        Err(e) => return Err(io("lock", path)(e)),
+    }
+    // Deleted while the lock is held: a transfer that starts now must not get this file.
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io("delete", path)(e)),
+    }
+    Ok(())
 }
 
 impl Incoming {
@@ -462,6 +473,9 @@ mod tests {
         }
         let _active = folder.receive(busy, 10).unwrap();
         fs::write(folder.root().join(INCOMING_DIR).join("save-stale"), b"x").unwrap();
+        folder.discard_partial(other).unwrap();
+        folder.discard_partial(busy).unwrap();
+        assert_eq!(incoming_names(&folder).len(), 3);
         folder.drop_unfinished(&[wanted]).unwrap();
         let mut want = vec![wanted.to_string(), busy.to_string()];
         want.sort();

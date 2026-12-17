@@ -32,12 +32,6 @@ export interface Problem {
   readonly text: string;
 }
 
-/** A short confirmation that goes away by itself, such as what a drop sent where. */
-export interface Notice {
-  readonly id: number;
-  readonly text: string;
-}
-
 /** Files from Explorer, or messages from the timeline, on their way to a sidebar entry. */
 export type Dragging = { readonly what: "files" } | { readonly what: "messages"; readonly ids: readonly string[] };
 
@@ -88,14 +82,13 @@ export class Store {
   dragging: Dragging | null = null;
   /** The sidebar entry under the pointer while something is dragged. */
   dragOver: Conversation | null = null;
-  notice: Notice | null = null;
+  expirationRevision = 0;
 
   private version = 0;
   private readonly listeners = new Set<() => void>();
   private notifying = false;
   private begun = false;
   private nextProblem = 1;
-  private nextNotice = 1;
   /** The event number the shown activity is as of; a read as of an earlier one is older. */
   private activityAsOf = -1;
   private tickets = 0;
@@ -190,9 +183,6 @@ export class Store {
       case "core":
         this.apply(event.number, event.event);
         break;
-      case "paused":
-        this.paused = event.paused;
-        break;
       case "go":
         this.go(event.to);
         break;
@@ -216,6 +206,7 @@ export class Store {
         this.refreshViewing(event.messages);
         break;
       case "expired":
+        this.expirationRevision++;
         this.timeline.expire(event.ids, number);
         this.selection = within(this.selection, this.order());
         if (this.viewing && event.ids.includes(this.viewing.id)) this.viewing = null;
@@ -432,7 +423,7 @@ export class Store {
   }
 
   /**
-   * Sends messages on as new ones, oldest first, and says where they went. Stops at the first that
+   * Sends messages on as new ones, oldest first. Stops at the first that
    * fails, and says how many went before it. Sending the selection on lets go of it, as on the Mac.
    */
   async sendOn(ids: readonly string[], to: Conversation) {
@@ -449,9 +440,7 @@ export class Store {
       this.report(
         sent === 0 ? `Nothing was sent to ${name}. ${why}` : `${sentWords(sent, ids.length, "messages", name)}. The rest were not sent: ${why}`,
       );
-      return;
     }
-    this.tell(sentWords(sent, ids.length, "messages", name));
   }
 
   /** What a drag or a Send to that starts on this message carries: the selection when it holds the message. */
@@ -534,20 +523,14 @@ export class Store {
       this.report(userText(error));
       return;
     }
-    // Files dropped on the timeline show up in it; a drop on an entry needs saying, as on the Mac.
-    if (target !== null) this.tell(sentWords(paths.length, paths.length, "files", recipientName(to, this.devices)));
   }
 
-  tell(text: string) {
-    this.notice = { id: this.nextNotice++, text };
-    this.changed();
-  }
-
-  /** Only the notice it was called for: a newer one stays its full time. */
-  clearNotice(id: number) {
-    if (this.notice?.id !== id) return;
-    this.notice = null;
-    this.changed();
+  async recall(ids: readonly string[]) {
+    try {
+      for (const id of ids) await this.host.commands.recall(id);
+    } catch (error) {
+      this.report(userText(error));
+    }
   }
 
   getFile(hash: string) {

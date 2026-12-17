@@ -100,6 +100,17 @@ mod settings {
     }
 
     impl Area {
+        pub fn towards(self, target: Self, elapsed: f64) -> Self {
+            let progress = 1.0 - (1.0 - elapsed.clamp(0.0, 1.0)).powi(3);
+            let mix = |a, b| (f64::from(a) + f64::from(b - a) * progress).round() as i32;
+            Self {
+                x: mix(self.x, target.x),
+                y: mix(self.y, target.y),
+                width: mix(self.width, target.width),
+                height: mix(self.height, target.height),
+            }
+        }
+
         pub fn nearest(self, x: i32, y: i32) -> Anchor {
             let (left, top) = (x - self.x, y - self.y);
             let (right, bottom) = (self.width - left, self.height - top);
@@ -148,6 +159,28 @@ mod settings {
 #[cfg(test)]
 mod tests {
     use super::{settings::*, Launchers};
+
+    #[test]
+    fn animation_stays_on_the_edge_and_can_reverse_between_frames() {
+        let area = Area { x: -1200, y: -100, width: 1200, height: 900 };
+        for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
+            let anchor = Anchor { side, ..Anchor::default() };
+            let half = area.frame(anchor, 52, false);
+            let full = area.frame(anchor, 52, true);
+            let midway = half.towards(full, 0.25);
+            assert_ne!(midway, half);
+            assert_ne!(midway, full);
+            assert_eq!(midway.towards(half, 0.), midway);
+            assert_eq!(midway.towards(half, 1.2), half);
+            assert_eq!(half.towards(full, 1.), full);
+            match side {
+                Side::Left => assert_eq!(midway.x, area.x),
+                Side::Right => assert_eq!(midway.x + midway.width, area.x + area.width),
+                Side::Top => assert_eq!(midway.y, area.y),
+                Side::Bottom => assert_eq!(midway.y + midway.height, area.y + area.height),
+            }
+        }
+    }
 
     #[test]
     fn locations_and_position_survive_a_restart() {

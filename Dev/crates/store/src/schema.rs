@@ -8,7 +8,7 @@ use selfecho_model::{
     id::EntryId,
 };
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 /// Row order everywhere state is folded: the stamp, then the entry id, which is the author before
 /// the sequence number. SQLite compares row values left to right, blobs byte by byte, which is
@@ -196,10 +196,24 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     if found < 1 {
         tx.execute_batch(SCHEMA_V1)?;
     }
+    if found < 3 {
+        tx.execute_batch(
+            "CREATE TABLE recalls (
+                author BLOB NOT NULL, seq INTEGER NOT NULL, file_hash BLOB, to_device BLOB,
+                pending INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (author, seq)
+             ) WITHOUT ROWID;
+             CREATE INDEX pending_recalls ON recalls (pending) WHERE pending = 1;
+             CREATE INDEX recalled_content ON recalls (file_hash) WHERE file_hash IS NOT NULL;",
+        )?;
+    }
     if found < 2 {
         tx.execute_batch(SCHEMA_V2)?;
         refold_files(&tx)?;
         fold_unread(&tx, &["direct-text", "direct-file"])?;
+    }
+    if found < 3 {
+        fold_unread(&tx, &["recall"])?;
     }
     // PRAGMA takes no bound parameters; VERSION is a constant.
     tx.execute_batch(&format!("PRAGMA user_version = {VERSION}"))?;

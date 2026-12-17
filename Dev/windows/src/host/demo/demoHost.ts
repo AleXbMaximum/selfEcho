@@ -298,6 +298,13 @@ export async function demoHost(query: URLSearchParams): Promise<Host> {
         activityChanged();
         return null;
       }),
+    recall: (id) =>
+      later(() => {
+        messages = messages.filter((m) => m.id !== id);
+        emit({ kind: "expired", ids: [id] });
+        emit({ kind: "totals" });
+        return null;
+      }),
     setKept: (id, kept) =>
       later(() => {
         const found = messages.find((m) => m.id === id);
@@ -356,6 +363,7 @@ export async function demoHost(query: URLSearchParams): Promise<Host> {
         };
       }),
     activity: () => later(() => asOf(activity())),
+    quit: () => later(() => undefined),
     setPaused: (next) =>
       later(() => {
         paused = next;

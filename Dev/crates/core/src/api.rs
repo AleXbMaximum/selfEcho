@@ -576,6 +576,12 @@ impl SelfEcho {
         self.engine.stop_file(hash.parse().map_err(invalid)?)
     }
 
+    /// Withdraws one visible message from the group. Its file is removed only after the last
+    /// local reference goes away. File checks can block on disk.
+    pub fn recall(&self, message: String) -> Result<()> {
+        self.engine.recall(message.parse().map_err(invalid)?)
+    }
+
     pub fn set_kept(&self, message: String, kept: bool) -> Result<()> {
         self.engine.set_kept(message.parse().map_err(invalid)?, kept)
     }

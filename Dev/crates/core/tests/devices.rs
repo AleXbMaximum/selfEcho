@@ -716,3 +716,88 @@ fn removed_files_survive_a_change_of_folder_and_a_crash() {
     }
     assert!(pc.core().removed_files().unwrap().is_empty());
 }
+
+#[test]
+fn recall_targets_one_send_and_only_reclaims_the_last_unchanged_copy() {
+    let (mac, pc) = pair();
+    let first = mac.core().send_text("repeat".into(), None).unwrap();
+    let second = mac.core().send_text("repeat".into(), None).unwrap();
+    pc.until_texts(&["repeat", "repeat"]);
+    pc.core().recall(first.id).unwrap();
+    mac.until_texts(&["repeat"]);
+    assert_eq!(mac.messages()[0].id, second.id);
+    mac.core().recall(second.id).unwrap();
+    pc.until_texts(&[]);
+
+    let original = mac.own_file("report.txt", b"original");
+    let a = mac.send_file(&original);
+    let saved = pc.until_here("report.txt");
+    let b = mac.send_file(&original);
+    pc.until("both cards", || pc.messages().len() == 2);
+    pc.core().recall(a.id).unwrap();
+    mac.until("one card", || mac.messages().len() == 1);
+    assert_eq!(fs::read(&saved).unwrap(), b"original");
+    mac.core().recall(b.id).unwrap();
+    pc.until("recall removed the copy", || {
+        pc.messages().is_empty() && !saved.exists() && pc.core().removed_files().unwrap().len() == 1
+    });
+    assert_eq!(fs::read(&original).unwrap(), b"original");
+    assert!(mac.core().removed_files().unwrap().is_empty());
+
+    let resent = mac.send_file(&original);
+    let saved = pc.until_here("report.txt");
+    assert_eq!(fs::read(&saved).unwrap(), b"original");
+    fs::write(&saved, b"modified").unwrap();
+    pc.core().recall(resent.id).unwrap();
+    mac.until("no cards", || mac.messages().is_empty());
+    assert_eq!(fs::read(&saved).unwrap(), b"modified");
+    assert_eq!(fs::read(&original).unwrap(), b"original");
+}
+
+#[test]
+fn recall_cancels_a_transfer_and_does_not_resume_it_after_restart() {
+    let (mac, mut pc) = pair();
+    pc.change(|s| s.save_files = false);
+    let original = mac.own_file("stream.bin", &vec![7; 8 << 20]);
+    let message = mac.send_file(&original);
+    pc.until("the file is available", || pc.find_file("stream.bin").is_some_and(|f| f.can_get));
+    let hash = pc.file("stream.bin").hash;
+    let partial = pc.home.path().join("folder/.selfecho/incoming").join(&hash);
+    pc.core().get_file(hash.clone()).unwrap();
+    pc.core().recall(message.id.clone()).unwrap();
+    pc.until("the transfer stopped", || {
+        pc.core().activity().unwrap().receiving.files == 0 && !partial.exists()
+    });
+    mac.until("the sender has no message", || mac.messages().is_empty());
+    assert!(pc
+        .heard
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| { matches!(e, Event::Expired { ids } if ids.contains(&message.id)) }));
+    pc.restart();
+    assert!(pc.messages().is_empty());
+    assert!(pc.core().get_file(hash).is_err());
+    assert!(!pc.home.path().join("folder/stream.bin").exists());
+    assert!(original.exists());
+}
+
+#[test]
+fn recall_reaches_every_connected_device_and_removes_pasted_files_at_both_ends() {
+    let (mac, pc) = pair();
+    let phone = Device::new("Phone");
+    phone.join(&mac);
+    let message = mac.core().send_data("paste.txt".into(), b"pasted".to_vec(), None, None).unwrap();
+    let copies = [&mac, &pc, &phone].map(|device| device.until_here("paste.txt"));
+    mac.core().set_kept(message.id.clone(), true).unwrap();
+    pc.core().recall(message.id).unwrap();
+    for (device, copy) in [&mac, &pc, &phone].into_iter().zip(copies) {
+        device.until("pasted file recalled", || {
+            !copy.exists()
+                && device.messages().is_empty()
+                && device.core().removed_files().unwrap().len() == 1
+        });
+        assert!(device.core().search("paste".into(), 10).unwrap().is_empty());
+    }
+}

@@ -32,7 +32,24 @@ pub(crate) fn kind_text(kind: FileKind) -> &'static str {
 
 pub(crate) fn fold(tx: &Transaction<'_>, entry: &RawEntry, body: &Body) -> Result<()> {
     let (author, seq, at) = (entry.id.author.as_bytes(), entry.id.seq, entry.at.0);
+    // A recall written by a different device can reach us before the message itself.
+    let target = match body {
+        Body::ImageText { target, .. } | Body::Keep { target, .. } => Some(*target),
+        _ if body.is_message() => Some(entry.id),
+        _ => None,
+    };
+    if let Some(id) = target {
+        if tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM recalls WHERE author=?1 AND seq=?2)",
+            params![id.author.as_bytes(), id.seq],
+            |row| row.get::<_, bool>(0),
+        )? {
+            tx.execute("DELETE FROM entries WHERE author=?1 AND seq=?2", params![author, seq])?;
+            return Ok(());
+        }
+    }
     match body {
+        Body::Recall(target) => recall(tx, *target)?,
         Body::Text(text) => insert_text(tx, entry, None, text)?,
         Body::DirectText { to, text } => insert_text(tx, entry, Some(*to), text)?,
         Body::File(file) => insert_file(tx, entry, None, file)?,
@@ -111,6 +128,31 @@ pub(crate) fn fold(tx: &Transaction<'_>, entry: &RawEntry, body: &Body) -> Resul
                 params![at, author, seq, days],
             )?;
         }
+    }
+    Ok(())
+}
+
+fn recall(tx: &Transaction<'_>, id: EntryId) -> Result<()> {
+    let key = params![id.author.as_bytes(), id.seq];
+    // Only a locally known message can supply a file hash. Never accept a deletion path or
+    // hash from the sender of the recall. A crash must leave the file cleanup retryable.
+    tx.execute(
+        "INSERT OR IGNORE INTO recalls (author, seq, file_hash, to_device, pending)
+         SELECT author, seq, file_hash, to_device, file_hash IS NOT NULL
+         FROM messages WHERE author=?1 AND seq=?2",
+        key,
+    )?;
+    tx.execute("INSERT OR IGNORE INTO recalls (author, seq) VALUES (?1, ?2)", key)?;
+    tx.execute(
+        "DELETE FROM search WHERE rowid IN (SELECT id FROM messages WHERE author=?1 AND seq=?2)",
+        key,
+    )?;
+    if tx.execute("DELETE FROM messages WHERE author=?1 AND seq=?2", key)? != 0 {
+        tx.execute("DELETE FROM entries WHERE author=?1 AND seq=?2", key)?;
+    }
+    tx.execute("DELETE FROM keeps WHERE target_author=?1 AND target_seq=?2", key)?;
+    if tx.execute("DELETE FROM image_text WHERE target_author=?1 AND target_seq=?2", key)? != 0 {
+        crate::log::sweep_image_text(tx)?;
     }
     Ok(())
 }
@@ -209,6 +251,7 @@ fn reindex(tx: &Transaction<'_>, target: EntryId) -> Result<()> {
 /// The newest stamp among entries that `body` overrides.
 pub(crate) fn overridden_by(tx: &Transaction<'_>, body: &Body) -> Result<Option<Stamp>> {
     let newest: Option<u64> = match body {
+        Body::Recall(_) => None,
         Body::Text(_) | Body::File(_) | Body::DirectText { .. } | Body::DirectFile { .. } => None,
         Body::ImageText { target, .. } => tx.query_row(
             "SELECT MAX(stamp) FROM image_text WHERE target_author = ?1 AND target_seq = ?2",

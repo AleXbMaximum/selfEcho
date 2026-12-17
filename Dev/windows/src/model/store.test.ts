@@ -3,7 +3,7 @@ import type { Activity, AsOf, Conversation, Device, DeviceSettings, Firewall, Ho
 import type { Commands, Host } from "../host/host";
 import { everyone, sendTargets, withDevice } from "./conversation";
 import { Store } from "./store";
-import { card, fileMessage, message } from "./testMessages";
+import { card, fileMessage, imageMessage, message } from "./testMessages";
 
 /** A host whose commands are the ones given; any other fails the test that calls it. */
 function fakeHost(commands: Partial<Commands>, subscribe?: (onEvent: (e: HostEvent) => void) => Promise<Phase>) {
@@ -110,13 +110,13 @@ describe("Store", () => {
     expect(store.paused).toBe(true);
   });
 
-  it("sends dropped files where they land, and says so for a sidebar entry", async () => {
+  it("sends dropped files where they land and reports errors only", async () => {
     const devices = [device("mac", true), device("pc"), device("phone")];
-    const cases: { name: string; paths: string[]; on: Conversation | null; sent: string[]; notice: string | null; problem: string | null }[] = [
-      { name: "not files", paths: [], on: null, sent: [], notice: null, problem: "Only files can be dropped here." },
-      { name: "on the timeline", paths: ["a.pdf", "b.png"], on: null, sent: ["a.pdf>pc", "b.png>pc"], notice: null, problem: null },
-      { name: "on another entry", paths: ["a.pdf", "b.png"], on: withDevice("phone"), sent: ["a.pdf>phone", "b.png>phone"], notice: "Sent 2 files to iPhone", problem: null },
-      { name: "on All", paths: ["a.pdf"], on: everyone, sent: ["a.pdf>all"], notice: "Sent 1 file to everyone", problem: null },
+    const cases: { name: string; paths: string[]; on: Conversation | null; sent: string[]; problem: string | null }[] = [
+      { name: "not files", paths: [], on: null, sent: [], problem: "Only files can be dropped here." },
+      { name: "on the timeline", paths: ["a.pdf", "b.png"], on: null, sent: ["a.pdf>pc", "b.png>pc"], problem: null },
+      { name: "on another entry", paths: ["a.pdf", "b.png"], on: withDevice("phone"), sent: ["a.pdf>phone", "b.png>phone"], problem: null },
+      { name: "on All", paths: ["a.pdf"], on: everyone, sent: ["a.pdf>all"], problem: null },
     ];
     for (const testCase of cases) {
       const sent: string[] = [];
@@ -136,7 +136,6 @@ describe("Store", () => {
       await store.dropFiles(testCase.paths, testCase.on);
       expect(store.dragging, testCase.name).toBeNull();
       expect(sent, testCase.name).toEqual(testCase.sent);
-      expect(store.notice?.text ?? null, testCase.name).toBe(testCase.notice);
       expect(store.problems.at(0)?.text ?? null, testCase.name).toBe(testCase.problem);
     }
   });
@@ -175,22 +174,21 @@ describe("Store", () => {
     expect(store.timeline.isLoaded).toBe(true);
   });
 
-  it("forwards selected messages to a conversation, lets go of them, and says where they went or what stopped them", async () => {
+  it("forwards selected messages to a conversation, lets go of them, and reports only failures", async () => {
     const devices = [device("mac", true), device("pc"), device("phone")];
-    const cases: { name: string; open: Conversation; to: Conversation; fails?: string; sent: string[]; notice: string | null; problem: string | null }[] = [
-      { name: "two to a device", open: everyone, to: withDevice("pc"), sent: ["a>pc", "b>pc"], notice: "Sent 2 messages to Lab PC", problem: null },
-      { name: "to everyone from a device's conversation", open: withDevice("pc"), to: everyone, sent: ["a>all", "b>all"], notice: "Sent 2 messages to everyone", problem: null },
-      { name: "onto the open conversation, nothing", open: withDevice("pc"), to: withDevice("pc"), sent: [], notice: null, problem: null },
+    const cases: { name: string; open: Conversation; to: Conversation; fails?: string; sent: string[]; problem: string | null }[] = [
+      { name: "two to a device", open: everyone, to: withDevice("pc"), sent: ["a>pc", "b>pc"], problem: null },
+      { name: "to everyone from a device's conversation", open: withDevice("pc"), to: everyone, sent: ["a>all", "b>all"], problem: null },
+      { name: "onto the open conversation, nothing", open: withDevice("pc"), to: withDevice("pc"), sent: [], problem: null },
       {
         name: "the second fails",
         open: everyone,
         to: withDevice("phone"),
         fails: "b",
         sent: ["a>phone"],
-        notice: null,
         problem: "Sent 1 of 2 messages to iPhone. The rest were not sent: That message is no longer here.",
       },
-      { name: "the first fails", open: everyone, to: withDevice("phone"), fails: "a", sent: [], notice: null, problem: "Nothing was sent to iPhone. That message is no longer here." },
+      { name: "the first fails", open: everyone, to: withDevice("phone"), fails: "a", sent: [], problem: "Nothing was sent to iPhone. That message is no longer here." },
     ];
     for (const testCase of cases) {
       const sent: string[] = [];
@@ -210,10 +208,32 @@ describe("Store", () => {
       await store.dropMessages(["a", "b"], testCase.to);
       expect(sent, testCase.name).toEqual(testCase.sent);
       expect(store.selection.ids.size, testCase.name).toBe(testCase.sent.length === 0 && testCase.problem === null ? 2 : 0);
-      expect(store.notice?.text ?? null, testCase.name).toBe(testCase.notice);
       expect(store.problems.at(0)?.text ?? null, testCase.name).toBe(testCase.problem);
       expect(store.dragging, testCase.name).toBeNull();
     }
+  });
+
+  it("recalls only the selected sends and closes a recalled preview", async () => {
+    const recalled: string[] = [];
+    const preview = imageMessage("c", 3);
+    const { host } = fakeHost({
+      messages: () => Promise.resolve(page([message("a", 1), message("b", 2), preview])),
+      recall: (id) => {
+        recalled.push(id);
+        return Promise.resolve(null);
+      },
+    });
+    const store = new Store(host);
+    await store.loadNewest(store.timeline);
+    for (const id of ["a", "c"]) store.select(id, { toggle: true, range: false });
+    store.view(preview);
+    await store.recall(store.carried("a"));
+    expect(recalled).toEqual(["a", "c"]);
+    store.receive({ kind: "core", number: 2, event: { kind: "expired", ids: recalled } });
+    expect(store.timeline.messages.map((m) => m.id)).toEqual(["b"]);
+    expect(store.viewing).toBeNull();
+    expect(store.selection.ids.size).toBe(0);
+    expect(store.expirationRevision).toBe(1);
   });
 
   it("offers every conversation but the open one to send to", () => {

@@ -190,10 +190,16 @@ impl Engine {
     fn want_if_allowed(&self, want: Want, settings: &FileSettings) -> Result<()> {
         if settings.save_files
             && settings.save_limit.is_none_or(|limit| want.size <= limit)
-            && self.store.local_file(want.hash).map_err(failed)?.is_none()
             && !self.hashes(key::STOPPED)?.contains(&want.hash)
         {
-            self.transfers.want(want);
+            // A new send of recalled content follows the normal verified download path.
+            let local = self.store.local_file(want.hash).map_err(failed)?;
+            if local.is_none()
+                || (local.is_some_and(|file| file.state != FileState::Here)
+                    && self.store.was_recalled(self.me, want.hash).map_err(failed)?)
+            {
+                self.transfers.want(want);
+            }
         }
         Ok(())
     }
@@ -253,6 +259,13 @@ impl Engine {
         self.transfers.unwant(hash);
         self.start_transfers();
         self.files_look_different(&[hash])
+    }
+
+    pub(super) fn cancel_recalled_transfer(&self, hash: FileHash) -> Result<()> {
+        self.transfers.unwant(hash);
+        self.change_hashes(key::ASKED, hash, false)?;
+        self.change_hashes(key::STOPPED, hash, false)?;
+        self.folder().discard_partial(hash).map_err(failed)
     }
 
     fn hashes(&self, key: &str) -> Result<HashSet<FileHash>> {
@@ -325,7 +338,13 @@ impl Engine {
             was_stopped
         };
         match result {
-            Err(_) if was_stopped => {}
+            Err(_) if was_stopped => {
+                if self.report(self.store.has_message_with(self.me, hash).map_err(failed))
+                    == Some(false)
+                {
+                    self.report(folder.discard_partial(hash).map_err(failed));
+                }
+            }
             Ok(saved) => {
                 self.report(self.received(&want, &folder, saved));
             }
@@ -338,7 +357,13 @@ impl Engine {
                 want.failures += 1;
                 let wait = Duration::from_secs(1 << want.failures.min(5));
                 want.retry_at = Some(Instant::now() + wait);
-                self.transfers.queue().waiting.push(want);
+                let mut queue = self.transfers.queue();
+                if self.report(self.store.has_message_with(self.me, hash).map_err(failed))
+                    == Some(true)
+                {
+                    queue.waiting.push(want);
+                }
+                drop(queue);
                 self.later(wait, |engine| engine.start_transfers());
             }
         }
@@ -348,9 +373,13 @@ impl Engine {
     }
 
     fn received(self: &Arc<Self>, want: &Want, folder: &Folder, saved: Saved) -> Result<()> {
+        let _round = self.cleaning_lock();
         let path = folder.root().join(saved.path);
         self.hold(want.hash, &path, Origin::Ours, saved.stat)?;
         self.change_hashes(key::ASKED, want.hash, false)?;
+        if self.store.was_recalled(self.me, want.hash).map_err(failed)? {
+            self.remove_recalled_copy(want.hash)?;
+        }
         self.clean_soon();
         Ok(())
     }
@@ -439,7 +468,11 @@ impl Engine {
         // Waited for even after a failure: the next attempt needs the unfinished file released.
         drop(blocks);
         let saved = writer.await.expect("writing a file panicked")?;
-        ended?;
+        // A recall can cancel the socket after the writer has already placed a complete file.
+        // Return that file to the engine so it can account for and remove it.
+        if saved.is_none() {
+            ended?;
+        }
         saved.ok_or_else(|| Failure::Again("it ended early".into()))
     }
 

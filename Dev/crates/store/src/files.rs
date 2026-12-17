@@ -1,8 +1,8 @@
 //! Where the content of each message is on this device, if it is here at all.
 
-use crate::{hash_at, messages::SHOWN, path_text, Result, Store, StoreError};
+use crate::{device_at, hash_at, messages::SHOWN, path_text, Result, Store, StoreError};
 use rusqlite::{params, types::Type, OptionalExtension, Row};
-use selfecho_model::id::{DeviceId, FileHash};
+use selfecho_model::id::{DeviceId, EntryId, FileHash};
 use std::path::{Path, PathBuf};
 
 /// Where a file lives. A path inside the folder is stored relative to it: on iPhone the app's
@@ -108,6 +108,45 @@ fn state_columns(state: &FileState) -> Result<(&'static str, Option<u64>, Option
 }
 
 impl Store {
+    pub fn pending_recalls(&self, me: DeviceId) -> Result<Vec<(EntryId, FileHash)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT m.author, m.seq, m.file_hash FROM recalls m WHERE pending = 1 AND {SHOWN}"
+        ))?;
+        let pending = stmt
+            .query_map([me.as_bytes()], |row| {
+                let id = EntryId { author: device_at(row, 0)?, seq: row.get(1)? };
+                Ok((id, hash_at(row, 2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(pending)
+    }
+
+    /// A second recall of the same content may have arrived during the file check.
+    pub fn finish_recall(&self, id: EntryId) -> Result<()> {
+        self.lock().execute(
+            "UPDATE recalls SET pending=0 WHERE author=?1 AND seq=?2",
+            params![id.author.as_bytes(), id.seq],
+        )?;
+        Ok(())
+    }
+
+    pub fn has_message_with(&self, me: DeviceId, hash: FileHash) -> Result<bool> {
+        Ok(self.lock().query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM messages m WHERE m.file_hash=?2 AND {SHOWN})"),
+            params![me.as_bytes(), hash.as_bytes()],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn was_recalled(&self, me: DeviceId, hash: FileHash) -> Result<bool> {
+        Ok(self.lock().query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM recalls m WHERE m.file_hash=?2 AND {SHOWN})"),
+            params![me.as_bytes(), hash.as_bytes()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn local_file(&self, hash: FileHash) -> Result<Option<LocalFile>> {
         let found = self
             .lock()

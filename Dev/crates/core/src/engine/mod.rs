@@ -197,6 +197,7 @@ impl Engine {
         });
         engine.adopt_removed_files()?;
         engine.queue_missing_files()?;
+        engine.clean_recalls()?;
         engine.drop_unwanted_parts()?;
         Ok(engine)
     }

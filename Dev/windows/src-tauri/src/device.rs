@@ -27,13 +27,11 @@ pub enum Phase {
     Failed { text: String },
 }
 
-/// Where the tray, or a click on a notification, sends the window.
+/// Where a click on a notification sends the window.
 #[derive(Debug, Clone, Copy, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Place {
     Chat,
-    Settings,
-    AddDevice,
 }
 
 #[derive(Debug, Clone, serde::Serialize, specta::Type)]
@@ -45,8 +43,6 @@ pub enum HostEvent {
     Failed { text: String },
     /// From the core, numbered from 1 in the order the core sent them.
     Core { number: u64, event: Event },
-    /// Receiving was paused or resumed from outside the window.
-    Paused { paused: bool },
     /// Show this place. One asked for while no page listened comes right after `subscribe`.
     Go { to: Place },
     /// Something the host could not do, in words for the user.

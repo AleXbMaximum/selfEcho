@@ -16,9 +16,6 @@ import { SettingsPage } from "./settings/SettingsPage";
 import { StoreContext, useStore } from "./useStore";
 import { Viewer } from "./viewer/Viewer";
 
-/** How long a confirmation such as "Sent 2 messages to Lab PC" stays. */
-const noticeTime = 4000;
-
 export function App({ store }: { store: Store }) {
   return (
     <StoreContext.Provider value={store}>
@@ -59,7 +56,7 @@ export function CouldNotStart({ text }: { text: string }) {
 function Page() {
   const store = useStore();
   const words = store.search.trim();
-  if (words !== "") return <SearchPage words={words} />;
+  if (words !== "") return <SearchPage key={store.expirationRevision} words={words} />;
   switch (store.page) {
     case "chat":
       return <ChatPage />;
@@ -78,27 +75,6 @@ function Problems() {
       {store.problems.map((problem) => (
         <InfoBar key={problem.id} text={problem.text} onDismiss={() => store.dismiss(problem)} />
       ))}
-    </div>
-  );
-}
-
-/** A confirmation that goes by itself. */
-function Notice() {
-  const store = useStore();
-  const notice = store.notice;
-  useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => store.clearNotice(notice.id), noticeTime);
-    return () => clearTimeout(timer);
-  }, [store, notice]);
-  return (
-    <div className="notice-place" role="status">
-      {notice && (
-        <p className="notice" key={notice.id}>
-          <Icon name="check" />
-          {notice.text}
-        </p>
-      )}
     </div>
   );
 }
@@ -221,7 +197,6 @@ function Main() {
         <Problems />
         <div className="page">
           <Page />
-          <Notice />
         </div>
         <DropOverlay />
       </main>

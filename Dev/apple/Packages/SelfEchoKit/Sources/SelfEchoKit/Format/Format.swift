@@ -142,8 +142,7 @@ public enum Format {
         case files
     }
 
-    /// The confirmation after a drop or Send to: "Sent 2 messages to Lab PC", or "Sent 1 of 3 files
-    /// to everyone" when the rest failed.
+    /// How much went through before an error interrupted a batch.
     public static func sent(_ sent: Int, of total: Int, _ what: Sent, to deviceName: String?) -> String {
         let (one, many) = what == .messages ? ("message", "messages") : ("file", "files")
         let count = sent == total ? counted(UInt64(total), one, many) : "\(sent) of \(counted(UInt64(total), one, many))"

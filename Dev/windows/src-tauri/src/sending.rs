@@ -14,8 +14,7 @@ pub fn send_files(
     paths: Vec<String>,
     to: Option<&str>,
 ) -> Result<Vec<AsOf<Message>>, String> {
-    let mut sent = Vec::with_capacity(paths.len());
-    for path in paths {
+    let send = |path: String| -> Result<_, String> {
         let preview = match crate::preview::of_file(Path::new(&path))? {
             Some(image) => Some(FilePreview::Image(image)),
             None => crate::video::of_file(Path::new(&path)).map(FilePreview::Video),
@@ -23,7 +22,16 @@ pub fn send_files(
         let as_of = shared.last_event();
         let message =
             core.send_file(path, preview, to.map(str::to_owned)).map_err(|e| e.to_string())?;
-        sent.push(AsOf { value: message, as_of });
+        Ok(AsOf { value: message, as_of })
+    };
+    let total = paths.len();
+    let mut sent = Vec::with_capacity(total);
+    for path in paths {
+        match send(path) {
+            Ok(message) => sent.push(message),
+            Err(reason) if sent.is_empty() => return Err(reason),
+            Err(reason) => return Err(format!("Sent {} of {total} files. {reason}", sent.len())),
+        }
     }
     Ok(sent)
 }

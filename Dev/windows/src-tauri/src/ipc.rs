@@ -28,6 +28,7 @@ pub fn commands() -> tauri_specta::Builder<tauri::Wry> {
             get_file,
             stop_file,
             set_kept,
+            recall,
             removed_files,
             put_back,
             devices,
@@ -44,6 +45,7 @@ pub fn commands() -> tauri_specta::Builder<tauri::Wry> {
             totals,
             activity,
             set_paused,
+            quit,
             start_at_login,
             set_start_at_login,
             launchers,
@@ -185,7 +187,8 @@ pub async fn forward(
     to: Option<String>,
 ) -> Answer<AsOf<Message>> {
     let as_of = shared.last_event();
-    let message = core(&shared)?.forward(message, to).map_err(user_text)?;
+    let message =
+        blocking(&shared, move |core| core.forward(message, to).map_err(user_text)).await?;
     Ok(AsOf { value: message, as_of })
 }
 
@@ -199,6 +202,12 @@ pub async fn get_file(shared: State<'_, Shared>, hash: String) -> Answer<()> {
 #[specta::specta]
 pub async fn stop_file(shared: State<'_, Shared>, hash: String) -> Answer<()> {
     core(&shared)?.stop_file(hash).map_err(user_text)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn recall(shared: State<'_, Shared>, message: String) -> Answer<()> {
+    blocking(&shared, move |core| core.recall(message).map_err(user_text)).await
 }
 
 #[tauri::command]
@@ -330,6 +339,12 @@ pub async fn activity(shared: State<'_, Shared>) -> Answer<AsOf<Activity>> {
     let as_of = shared.last_event();
     let activity = core(&shared)?.activity().map_err(user_text)?;
     Ok(AsOf { value: activity, as_of })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn quit(app: AppHandle) {
+    crate::resident::quit(&app);
 }
 
 /// Pauses or resumes receiving; the answer is the state after the change.

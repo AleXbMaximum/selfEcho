@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuEvent, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder,
@@ -25,12 +25,10 @@ const TRAY: &str = "main";
 const QUIT_WAIT: Duration = Duration::from_secs(1);
 
 const OPEN: &str = "open";
-const ADD_DEVICE: &str = "add-device";
 const SEND_CLIPBOARD: &str = "send-clipboard";
 const OPEN_FOLDER: &str = "open-folder";
-const PAUSE: &str = "pause";
-const SETTINGS: &str = "settings";
-const QUIT: &str = "quit";
+pub(crate) const SHORTCUTS: [(&str, &str); 3] =
+    [(OPEN, "Open selfEcho"), (SEND_CLIPBOARD, "Send clipboard"), (OPEN_FOLDER, "Open folder")];
 
 pub struct Resident {
     window_focused: AtomicBool,
@@ -69,8 +67,7 @@ pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 button_state: MouseButtonState::Up,
                 ..
             } => open_window(tray.app_handle()),
-            // "away since" is worded relative to now; the pointer reaches the icon before a
-            // right click opens the menu, which is then rebuilt with the current time.
+            // Refresh relative times in the tooltip.
             TrayIconEvent::Enter { .. } => self::refresh(tray.app_handle()),
             _ => {}
         })
@@ -274,38 +271,12 @@ impl Status {
         matches!(self, Self::Paused | Self::Running(_))
     }
 
-    fn alone(&self) -> bool {
-        matches!(self, Self::Running(Ok(devices)) if devices.iter().all(|device| device.is_this))
-    }
-
-    /// As the Mac's status menu words them.
-    fn lines(&self) -> Vec<String> {
-        match self {
-            Self::Starting => vec!["Starting…".into()],
-            Self::Failed => vec!["selfEcho could not start. Open it to see why.".into()],
-            Self::Paused => vec!["Paused. Messages you send go out when you resume.".into()],
-            Self::Running(Err(text)) => vec![format!("Could not read the devices. {text}")],
-            Self::Running(Ok(devices)) => {
-                let others: Vec<String> = devices
-                    .iter()
-                    .filter(|device| !device.is_this)
-                    .map(|device| device_line(device).unwrap_or_else(|text| text))
-                    .collect();
-                if others.is_empty() {
-                    vec!["No other devices yet".into()]
-                } else {
-                    others
-                }
-            }
-        }
-    }
-
     fn tooltip(&self) -> String {
         match self {
             Self::Starting => "selfEcho is starting".into(),
             Self::Failed => "selfEcho could not start".into(),
             Self::Paused => "selfEcho is paused".into(),
-            Self::Running(Err(_)) => "selfEcho".into(),
+            Self::Running(Err(text)) => format!("Could not read the devices. {text}"),
             Self::Running(Ok(devices)) => group_summary(devices),
         }
     }
@@ -327,8 +298,7 @@ fn device_line(device: &Device) -> Result<String, String> {
             }
         }
     };
-    // A menu takes `&` as the mark of a keyboard shortcut; `&&` shows one.
-    Ok(format!("{} {status}", device.name.replace('&', "&&")))
+    Ok(format!("{} {status}", device.name))
 }
 
 /// As the Mac app's `Format.groupSummary`, counting this device.
@@ -336,30 +306,25 @@ fn group_summary(devices: &[Device]) -> String {
     if devices.iter().all(|device| device.is_this) {
         return "selfEcho: no other devices yet".into();
     }
+    let mut others = devices.iter().filter(|device| !device.is_this);
+    if let (Some(one), None) = (others.next(), others.next()) {
+        return device_line(one).unwrap_or_else(|error| error);
+    }
     let online = devices.iter().filter(|device| device.is_this || device.online).count();
     format!("selfEcho: {} devices, {online} online", devices.len())
 }
 
 fn menu(app: &AppHandle, status: &Status) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::new(app)?;
-    for line in status.lines() {
-        menu.append(&MenuItem::new(app, line, false, None::<&str>)?)?;
+    for (id, title) in SHORTCUTS {
+        menu.append(&MenuItem::with_id(
+            app,
+            id,
+            title,
+            id == OPEN || status.ready(),
+            None::<&str>,
+        )?)?;
     }
-    if status.alone() {
-        menu.append(&MenuItem::with_id(app, ADD_DEVICE, "Add a device…", true, None::<&str>)?)?;
-    }
-    let ready = status.ready();
-    let pause =
-        if matches!(status, Status::Paused) { "Resume receiving" } else { "Pause receiving" };
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&MenuItem::with_id(app, OPEN, "Open selfEcho", true, None::<&str>)?)?;
-    menu.append(&MenuItem::with_id(app, SEND_CLIPBOARD, "Send clipboard", ready, None::<&str>)?)?;
-    menu.append(&MenuItem::with_id(app, OPEN_FOLDER, "Open folder", ready, None::<&str>)?)?;
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&MenuItem::with_id(app, PAUSE, pause, ready, None::<&str>)?)?;
-    menu.append(&MenuItem::with_id(app, SETTINGS, "Settings…", true, None::<&str>)?)?;
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&MenuItem::with_id(app, QUIT, "Quit selfEcho", true, None::<&str>)?)?;
     Ok(menu)
 }
 
@@ -373,9 +338,23 @@ fn rebuild(app: &AppHandle) -> Result<(), String> {
 }
 
 fn on_menu(app: &AppHandle, event: MenuEvent) {
-    match event.id().as_ref() {
+    shortcut(app, event.id().as_ref());
+}
+
+#[cfg(windows)]
+pub(crate) fn send_dropped(app: &AppHandle, paths: Vec<String>) {
+    run(app, |app| async move {
+        let shared = app.state::<Shared>().inner().clone();
+        let core = device::core(&shared)?;
+        crate::background(move || crate::sending::send_files(&core, &shared, paths, None))
+            .await??;
+        Ok(())
+    });
+}
+
+pub(crate) fn shortcut(app: &AppHandle, id: &str) {
+    match id {
         OPEN => open_window(app),
-        ADD_DEVICE => go(app, Place::AddDevice),
         SEND_CLIPBOARD => run(app, |app| async move {
             let shared = app.state::<Shared>().inner().clone();
             let core = device::core(&shared)?;
@@ -390,15 +369,6 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
             let folder = core.settings().map_err(|e| e.to_string())?.folder;
             crate::files::open(&app, folder).await
         }),
-        PAUSE => run(app, |app| async move {
-            let shared = app.state::<Shared>().inner().clone();
-            let pause = !device::core(&shared)?.is_paused();
-            let paused = device::set_paused(&app, &shared, pause).await?;
-            shared.send(HostEvent::Paused { paused });
-            Ok(())
-        }),
-        SETTINGS => go(app, Place::Settings),
-        QUIT => quit(app),
         _ => {}
     }
 }
@@ -468,7 +438,7 @@ mod tests {
             ("online, behind", device("iPhone", true, 2, Some(1)), "iPhone online, 2 to catch up"),
             ("away, behind", device("iPhone", false, 2, Some(1)), "iPhone away, 2 to catch up"),
             ("never reached", device("Mac", false, 0, None), "Mac not connected yet"),
-            ("an ampersand", device("Q&A PC", true, 0, None), "Q&&A PC online"),
+            ("an ampersand", device("Q&A PC", true, 0, None), "Q&A PC online"),
         ];
         for (label, device, expected) in cases {
             assert_eq!(device_line(&device), Ok(expected.to_owned()), "{label}");
