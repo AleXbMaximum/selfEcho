@@ -1,0 +1,12 @@
+{
+  "build": {
+    "beforeDevCommand": null,
+    "devUrl": null,
+    "beforeBuildCommand": null,
+    "frontendDist": []
+  },
+  "bundle": {
+    "externalBin": ["target/native/selfEcho.Window"],
+    "windows": { "webviewInstallMode": { "type": "skip" } }
+  }
+}

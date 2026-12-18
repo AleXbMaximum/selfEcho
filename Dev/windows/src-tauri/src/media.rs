@@ -1,7 +1,5 @@
-//! What the window shows of files, on the `selfecho` scheme: image previews and video posters, and
-//! the image and video files the viewer shows full size and plays. Every request names a message,
-//! never a path, and the core says which file that message has here. Other files open in their
-//! default app instead.
+//! Resolve a message through the core before reading local media. The Windows viewer receives
+//! bounded images over the window pipe. The development WebView uses the `selfecho` scheme.
 
 use crate::device::Shared;
 use selfecho_core::api::{Content, FileKind, Here, SelfEcho, SelfEchoError};
@@ -16,8 +14,7 @@ pub const SCHEME: &str = "selfecho";
 /// The most one answer to a range carries. A player asks for the rest as it plays, so a large
 /// video is never read whole into memory.
 const CHUNK: u64 = 4 * 1024 * 1024;
-/// The largest image sent whole. `<img>` asks for no range, so all of it is read into memory at
-/// once; a larger one opens in its own app.
+/// Larger originals open in their own app.
 const IMAGE_LIMIT: u64 = 256 * 1024 * 1024;
 
 /// WebView2 reaches a custom scheme as an `http` host; WKWebView as the scheme itself.
@@ -206,7 +203,33 @@ impl MessageFile {
     }
 }
 
-/// The original pixels, upright, for the clipboard and OCR.
+#[cfg(windows)]
+pub(crate) fn viewer_image(core: &SelfEcho, id: String) -> Result<Vec<u8>, String> {
+    let path = message_file(core, id).map_err(|e| e.to_string())?.image_path()?;
+    if path.metadata().map_err(|e| format!("Could not inspect the image. {e}"))?.len() > IMAGE_LIMIT
+    {
+        return Err("This image exceeds 256 MiB. Use Open to view it.".into());
+    }
+    display_png(read_image(&path)?)
+}
+
+#[cfg(any(windows, test))]
+fn display_png(pixels: image::RgbaImage) -> Result<Vec<u8>, String> {
+    use image::{codecs::png::PngEncoder, DynamicImage, ImageEncoder};
+    // Leave room for base64 and the JSON envelope on the 64 MiB window pipe.
+    const SIDE: u32 = 2560;
+    let mut image = DynamicImage::ImageRgba8(pixels);
+    if image.width().max(image.height()) > SIDE {
+        image = image.thumbnail(SIDE, SIDE);
+    }
+    let mut output = Vec::new();
+    PngEncoder::new(&mut output)
+        .write_image(image.as_bytes(), image.width(), image.height(), image.color().into())
+        .map_err(|e| format!("Could not prepare the image for display. {e}"))?;
+    Ok(output)
+}
+
+/// The original pixels, upright, for the viewer, clipboard and OCR.
 pub fn read_image(path: &Path) -> Result<image::RgbaImage, String> {
     use image::{DynamicImage, ImageDecoder};
     const MAX_DECODED_BYTES: u64 = 512 * 1024 * 1024;
@@ -327,7 +350,7 @@ fn text(status: StatusCode, text: &str) -> Response<Vec<u8>> {
         .expect("a response with valid headers")
 }
 
-fn picture_type(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn picture_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         Some("image/jpeg")
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -358,6 +381,19 @@ mod tests {
         }
         assert!(MessageFile::Text.local_path().is_err());
         assert!(MessageFile::Text.image_path().is_err());
+    }
+
+    #[test]
+    fn window_pixels_fit_the_pipe_without_enlarging_small_images() {
+        for (size, expected) in
+            [((10, 20), (10, 20)), ((5120, 64), (2560, 32)), ((32, 5120), (16, 2560))]
+        {
+            let source = image::RgbaImage::from_pixel(size.0, size.1, image::Rgba([1, 2, 3, 4]));
+            let bytes = display_png(source).unwrap();
+            let output = image::load_from_memory(&bytes).unwrap().into_rgba8();
+            assert_eq!(output.dimensions(), expected);
+            assert_eq!(output.get_pixel(0, 0).0, [1, 2, 3, 4]);
+        }
     }
 
     #[test]

@@ -11,6 +11,8 @@ mod launch;
 mod launchers;
 mod logfile;
 mod media;
+#[cfg(windows)]
+mod native;
 mod notifier;
 mod ocr;
 mod pairing;

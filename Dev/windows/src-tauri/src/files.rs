@@ -1,17 +1,23 @@
 //! Explorer, the default apps, the file and folder pickers, and the clipboard.
 
 use crate::device::Shared;
-use crate::resident::MAIN;
+#[cfg(windows)]
+use crate::native::owner;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 use tauri_plugin_opener::OpenerExt;
 
+#[cfg(not(windows))]
+fn owner(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app.get_webview_window(crate::resident::MAIN)
+}
+
 /// Over the main window when there is one.
 fn dialog(app: &AppHandle) -> FileDialogBuilder<Wry> {
     let dialog = app.dialog().file();
-    match app.get_webview_window(MAIN) {
+    match owner(app) {
         Some(window) => dialog.set_parent(&window),
         None => dialog,
     }
@@ -129,8 +135,7 @@ pub fn drag_file(app: &AppHandle, path: PathBuf) -> Result<(), String> {
             UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName, SHDoDragDrop},
         },
     };
-    let window = app.get_webview_window(MAIN).ok_or("The chat window is closed.")?;
-    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as usize;
+    let owner = owner(app).ok_or("The chat window is closed.")?.0.get();
     let (tx, rx) = std::sync::mpsc::channel();
     // The window thread owns the OLE apartment. Only offer Copy to the destination.
     app.run_on_main_thread(move || {

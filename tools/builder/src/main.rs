@@ -19,8 +19,6 @@ const PROJECT_NAME: &str = "selfEcho";
 /// The Windows `[[bin]]` in Dev/windows/src-tauri/Cargo.toml and the Mac app's `PRODUCT_NAME`
 /// in Dev/apple/project.yml.
 const PROCESS_NAME: &str = "selfEcho";
-/// `devUrl` in Dev/windows/src-tauri/tauri.conf.json.
-const VITE_PORT: u16 = 1430;
 const BUNDLE_ID: &str = "com.xuanbomiao.selfecho";
 /// Windows keeps every packaged output inside the checkout, under this folder outside every
 /// build and deep cleanup target: `-c` leaves the apps in place and running, and only purge
@@ -226,7 +224,10 @@ fn apple_environment(
     }
     Ok(pinned_environment(
         base,
-        &[("CARGO_TARGET_DIR", &target), ("SELFECHO_BUILD_DIR", &build)],
+        &[
+            ("CARGO_TARGET_DIR", &target),
+            ("SELFECHO_BUILD_DIR", &build),
+        ],
     ))
 }
 
@@ -263,6 +264,11 @@ fn verify_app_signature(runtime: &Runtime, app: &Path) -> BuildResult<()> {
         runtime.root(),
         &[],
     )
+}
+
+/// Each tier must launch the companion compiled with that exact host.
+fn windows_pair(host: &Path) -> [PathBuf; 2] {
+    [host.to_owned(), host.with_extension("Window.exe")]
 }
 
 fn windows_app_binary(runtime: &Runtime, profile: &str) -> PathBuf {
@@ -415,10 +421,9 @@ fn dev(runtime: &Runtime) -> BuildResult<()> {
         Host::Windows => {
             runtime.ensure_node_modules(&windows_app_dir(runtime))?;
             free_app(runtime)?;
-            runtime.kill_port(VITE_PORT)?;
             ensure_no_other_selfecho(runtime, "for the dev session")?;
             println!();
-            println!("  [Dev] Vite + Tauri");
+            println!("  [Dev] WPF + Rust host");
             let environment = tauri_environment(runtime, &[])?;
             runtime.run(
                 "npm",
@@ -459,7 +464,7 @@ fn build_tiers(runtime: &Runtime, tiers: &[Tier]) -> BuildResult<()> {
         runtime.ensure_node_modules(&windows_app_dir(runtime))?;
         stop_exact_product_processes(
             runtime,
-            &[windows_app_binary(runtime, "release")],
+            &windows_pair(&windows_app_binary(runtime, "release")),
             "selfEcho release app",
         )?;
     }
@@ -477,7 +482,7 @@ fn build_tiers(runtime: &Runtime, tiers: &[Tier]) -> BuildResult<()> {
             let (size_mb, displaced) = match runtime.host() {
                 Host::Windows => {
                     let environment = tauri_environment(runtime, &tier_environment)?;
-                    runtime.phase(&format!("{label} - Vite + Tauri"), || {
+                    runtime.phase(&format!("{label} - WPF + Rust host"), || {
                         runtime.run(
                             "npx",
                             ["tauri", "build", "--no-bundle"],
@@ -521,17 +526,17 @@ fn build_tiers(runtime: &Runtime, tiers: &[Tier]) -> BuildResult<()> {
 fn pack_windows_tier(runtime: &Runtime, tier: Tier) -> BuildResult<(u64, bool)> {
     let source = windows_app_binary(runtime, "release");
     let destination = tier_output(runtime, tier)?;
-    stop_exact_product_processes(
-        runtime,
-        std::slice::from_ref(&source),
-        "selfEcho release app",
-    )?;
+    stop_exact_product_processes(runtime, &windows_pair(&source), "selfEcho release app")?;
     let displaced = stop_exact_product_processes(
         runtime,
-        std::slice::from_ref(&destination),
+        &windows_pair(&destination),
         &format!("selfEcho {} tier", tier.output_label()),
     )?;
     runtime.create_directory(parent_directory(&destination)?)?;
+    runtime.copy_file(
+        &source.with_extension("Window.exe"),
+        &destination.with_extension("Window.exe"),
+    )?;
     runtime.copy_file(&source, &destination)?;
     let size_mb = runtime.file_size_mb(&destination)?;
     runtime.print_artifact(
@@ -589,13 +594,13 @@ fn build_windows_installer(runtime: &Runtime) -> BuildResult<()> {
     // tier copies never block it and stay up.
     stop_exact_product_processes(
         runtime,
-        &[windows_app_binary(runtime, "release")],
+        &windows_pair(&windows_app_binary(runtime, "release")),
         "selfEcho release app",
     )?;
     let release_environment = Tier::Release.release_environment(runtime.host());
     let environment = tauri_environment(runtime, &release_environment)?;
     runtime.total(|| {
-        runtime.phase("INSTALLER - Vite + exe + NSIS setup", || {
+        runtime.phase("INSTALLER - WPF + Rust host + NSIS setup", || {
             runtime.run(
                 "npx",
                 ["tauri", "build", "--bundles", "nsis"],
@@ -768,7 +773,7 @@ fn test(runtime: &Runtime) -> BuildResult<()> {
             runtime.ensure_node_modules(&windows_app_dir(runtime))?;
             let tauri = tauri_environment(runtime, &[])?;
             runtime.total(|| {
-                runtime.phase("[1/4] RUST - cargo test (workspace)", || {
+                runtime.phase("[1/5] RUST - cargo test (workspace)", || {
                     runtime.run(
                         "cargo",
                         ["test", "--workspace"],
@@ -776,7 +781,7 @@ fn test(runtime: &Runtime) -> BuildResult<()> {
                         &workspace,
                     )
                 })?;
-                runtime.phase("[2/4] TAURI HOST - cargo test", || {
+                runtime.phase("[2/5] TAURI HOST - cargo test", || {
                     runtime.run(
                         "cargo",
                         ["test"],
@@ -784,10 +789,26 @@ fn test(runtime: &Runtime) -> BuildResult<()> {
                         &tauri,
                     )
                 })?;
-                runtime.phase("[3/4] WINDOW - TypeScript", || {
+                runtime.phase("[3/5] NATIVE WINDOW - WPF", || {
+                    runtime.run(
+                        "powershell.exe",
+                        [
+                            "-NoProfile",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-File",
+                            "native/tests/check.ps1",
+                            "-OutputDirectory",
+                            "src-tauri/target/native-tests",
+                        ],
+                        &windows_app_dir(runtime),
+                        &[],
+                    )
+                })?;
+                runtime.phase("[4/5] BROWSER PREVIEW - TypeScript", || {
                     runtime.run("npm", ["run", "check"], &windows_app_dir(runtime), &[])
                 })?;
-                runtime.phase("[4/4] WINDOW - Vitest", || {
+                runtime.phase("[5/5] BROWSER PREVIEW - Vitest", || {
                     runtime.run("npm", ["test"], &windows_app_dir(runtime), &[])
                 })?;
                 println!();
@@ -827,7 +848,7 @@ fn run_tier(runtime: &Runtime, value: &str) -> BuildResult<()> {
     if value.eq_ignore_ascii_case("dev") {
         return Err(BuildError::new(match runtime.host() {
             Host::Windows => {
-                "the debug app depends on its Vite server; use `builder dev` instead of `builder run dev`"
+                "the debug app is not a packaged tier; use `builder dev` instead of `builder run dev`"
             }
             Host::Macos => "macOS has no separate debug artifact; use `builder dev`",
         }));
@@ -848,11 +869,7 @@ fn run_tier(runtime: &Runtime, value: &str) -> BuildResult<()> {
 }
 
 fn kill_only(runtime: &Runtime) -> BuildResult<()> {
-    free_app(runtime)?;
-    if runtime.host() == Host::Windows {
-        runtime.kill_port(VITE_PORT)?;
-    }
-    Ok(())
+    free_app(runtime)
 }
 
 fn kill_and_unlock(runtime: &Runtime) -> BuildResult<()> {
@@ -860,10 +877,14 @@ fn kill_and_unlock(runtime: &Runtime) -> BuildResult<()> {
     match runtime.host() {
         Host::Windows => {
             for profile in ["release", "debug"] {
-                runtime.wait_unlocked(&windows_app_binary(runtime, profile))?;
+                for file in windows_pair(&windows_app_binary(runtime, profile)) {
+                    runtime.wait_unlocked(&file)?;
+                }
             }
             for tier in PACKAGED_TIERS {
-                runtime.wait_unlocked(&tier_output(runtime, tier)?)?;
+                for file in windows_pair(&tier_output(runtime, tier)?) {
+                    runtime.wait_unlocked(&file)?;
+                }
             }
             Ok(())
         }
@@ -926,7 +947,7 @@ fn managed_target_app_process_paths(runtime: &Runtime) -> BuildResult<Vec<PathBu
     match runtime.host() {
         Host::Windows => {
             for profile in ["debug", "release"] {
-                paths.push(windows_app_binary(runtime, profile));
+                paths.extend(windows_pair(&windows_app_binary(runtime, profile)));
             }
             // Tiers packed into the target before the output home moved out of it.
             for tier in PACKAGED_TIERS {
@@ -955,7 +976,11 @@ fn managed_target_app_process_paths(runtime: &Runtime) -> BuildResult<Vec<PathBu
 fn durable_product_process_paths(runtime: &Runtime) -> BuildResult<Vec<PathBuf>> {
     let mut paths = Vec::new();
     for tier in PACKAGED_TIERS {
-        paths.push(tier_process_path(runtime, tier)?);
+        let process = tier_process_path(runtime, tier)?;
+        match runtime.host() {
+            Host::Windows => paths.extend(windows_pair(&process)),
+            Host::Macos => paths.push(process),
+        }
     }
     if runtime.host() == Host::Macos {
         for root in [
@@ -1390,7 +1415,7 @@ fn info(runtime: &Runtime) -> BuildResult<()> {
             println!("    Installer: the Release app and a .dmg holding it.");
         }
         Host::Windows => {
-            println!("    The Tauri app (Dev/windows).");
+            println!("    The WPF window and its Rust host (Dev/windows).");
             println!("    Installer: selfEcho_<version>_x64-setup.exe (NSIS, per-user).");
         }
     }
@@ -1426,6 +1451,11 @@ fn doctor(runtime: &Runtime) -> BuildResult<()> {
             }
         }
         Host::Windows => {
+            runtime.assert_file("Dev/windows/native/Glass.xaml", "WPF resources")?;
+            runtime.assert_file(
+                "Dev/windows/src-tauri/tauri.windows.conf.json",
+                "native Windows config",
+            )?;
             runtime.assert_file("Dev/windows/package.json", "window package")?;
             runtime.assert_file("Dev/windows/package-lock.json", "window lockfile")?;
             runtime.assert_file("Dev/windows/src-tauri/Cargo.toml", "Tauri manifest")?;
@@ -1541,7 +1571,7 @@ fn process_file_needle(path: &Path) -> String {
 fn print_help() {
     println!(
         "selfEcho builder\n\n\
-         macOS builds the Swift Mac app (Dev/apple); Windows builds the Tauri app (Dev/windows).\n\n\
+         macOS builds the Swift Mac app (Dev/apple); Windows builds the WPF window and Rust host (Dev/windows).\n\n\
          Commands:\n\
            dev\n\
            build dist|max|release|12|13|23|123|installer\n\
@@ -1566,6 +1596,21 @@ mod tests {
         artifact_name, command_requires_adopted_outputs, command_requires_operation_lock,
         is_selfecho_executable, pinned_environment, process_directory_needle, process_file_needle,
     };
+
+    #[test]
+    fn each_windows_tier_keeps_its_own_companion() {
+        for stem in [
+            "selfEcho",
+            "selfEcho-Dist",
+            "selfEcho-Max",
+            "selfEcho-Release",
+        ] {
+            let path = std::path::PathBuf::from(format!("tiers/{stem}.exe"));
+            let [host, window] = super::windows_pair(&path);
+            assert_eq!(host, path);
+            assert_eq!(window, Path::new(&format!("tiers/{stem}.Window.exe")));
+        }
+    }
 
     #[test]
     fn state_changing_commands_require_the_operation_lock() {
@@ -1655,7 +1700,10 @@ mod tests {
         let environment = pinned_environment(
             &[
                 ("cargo_target_dir".to_owned(), Some("builder".to_owned())),
-                ("SELFECHO_BUILD_DIR".to_owned(), Some("elsewhere".to_owned())),
+                (
+                    "SELFECHO_BUILD_DIR".to_owned(),
+                    Some("elsewhere".to_owned()),
+                ),
                 ("KEEP".to_owned(), Some("value".to_owned())),
             ],
             &[

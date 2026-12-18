@@ -1,24 +1,25 @@
 //! The app in the notification area: the tray, the main window that comes and goes, start at
 //! login, and quitting.
 //!
-//! Closing the window destroys it, so WebView2 and its processes exit and what stays resident is
-//! this process alone. Opening it again makes a new one.
+//! The chat window lives only while open. Closing it leaves the tray and core running.
 
 use crate::device::{self, HostEvent, Place, Shared};
 use selfecho_core::api::{Device, Event, SelfEcho};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+#[cfg(not(windows))]
+use std::sync::Mutex;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuEvent, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{
-    AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder,
-    WindowEvent, Wry,
-};
+use tauri::{AppHandle, Manager, Wry};
+#[cfg(not(windows))]
+use tauri::{LogicalSize, PhysicalPosition, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 
+#[cfg(not(windows))]
 pub const MAIN: &str = "main";
 const TRAY: &str = "main";
 /// `pause` says goodbye to the others; a hung network must not keep selfEcho from quitting.
@@ -38,6 +39,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 4] = [
 pub struct Resident {
     window_focused: AtomicBool,
     /// Where the window was when it last closed, for the next one.
+    #[cfg(not(windows))]
     frame: Mutex<Option<Frame>>,
     refresh: mpsc::Sender<()>,
     quitting: AtomicBool,
@@ -45,6 +47,7 @@ pub struct Resident {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[cfg(not(windows))]
 struct Frame {
     position: PhysicalPosition<i32>,
     size: LogicalSize<f64>,
@@ -53,8 +56,11 @@ struct Frame {
 /// Puts the icon in the notification area. Runs once, on the main thread, before the device opens.
 pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let (refresh, requests) = mpsc::channel();
+    #[cfg(windows)]
+    app.manage(crate::native::Desktop::default());
     app.manage(Resident {
         window_focused: AtomicBool::new(false),
+        #[cfg(not(windows))]
         frame: Mutex::new(None),
         refresh,
         quitting: AtomicBool::new(false),
@@ -112,7 +118,11 @@ pub fn opened(app: &AppHandle, core: Option<&Arc<SelfEcho>>) {
         }
         // Started at login with no window, the user would not learn why it stopped.
         None => {
-            if app.get_webview_window(MAIN).is_none() {
+            #[cfg(not(windows))]
+            let closed = app.get_webview_window(MAIN).is_none();
+            #[cfg(windows)]
+            let closed = !crate::native::is_open(app);
+            if closed {
                 open_window(app);
             }
         }
@@ -144,8 +154,7 @@ pub fn window_in_front(app: &AppHandle) -> bool {
     app.state::<Resident>().window_focused.load(Ordering::SeqCst)
 }
 
-/// Off the caller's thread: on Windows, making a webview inside a tray, menu or window event
-/// handler can deadlock (wry#583).
+/// Schedule outside the tray callback, which must return to the window loop.
 pub fn open_window(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -155,20 +164,40 @@ pub fn open_window(app: &AppHandle) {
     });
 }
 
-/// Brings selfEcho to the front, or hides/minimizes it if it is already focused.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 pub fn toggle_window(app: &AppHandle) {
     if window_in_front(app) {
-        if let Some(window) = app.get_webview_window(MAIN) {
-            if let Err(error) = window.minimize() {
-                problem(app, format!("Could not minimize the selfEcho window. {error}"));
-            }
-            return;
+        if let Err(error) = crate::native::control(app, serde_json::json!({"kind":"minimize"})) {
+            problem(app, error);
         }
+    } else {
+        open_window(app);
     }
-    open_window(app);
 }
 
+#[cfg(windows)]
+pub fn focused(app: &AppHandle, active: bool) {
+    app.state::<Resident>().window_focused.store(active, Ordering::SeqCst);
+}
+
+#[cfg(windows)]
+pub fn window_closed(app: &AppHandle) {
+    focused(app, false);
+    app.state::<Shared>().window_closed();
+    if let Err(error) = crate::hotkeys::end_recording(app) {
+        problem(app, error);
+    }
+    if !app.state::<Resident>().quitting.load(Ordering::SeqCst) {
+        if let Err(error) = crate::launchers::main_changed(app, false) {
+            problem(app, format!("Could not restore the taskbar icon. {error}"));
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use crate::native::show_main;
+
+#[cfg(not(windows))]
 pub fn show_main(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(MAIN) {
         window.unminimize()?;
@@ -193,8 +222,6 @@ pub fn show_main(app: &AppHandle) -> tauri::Result<()> {
         }
         None => builder.inner_size(1000.0, 720.0).center().build()?,
     };
-    #[cfg(windows)]
-    crate::launchers::main_changed(app, true)?;
     window.set_focus()?;
     let handle = app.clone();
     window.on_window_event(move |event| match event {
@@ -213,18 +240,13 @@ pub fn show_main(app: &AppHandle) -> tauri::Result<()> {
             if let Err(error) = crate::hotkeys::end_recording(&handle) {
                 problem(&handle, error);
             }
-            #[cfg(windows)]
-            if !handle.state::<Resident>().quitting.load(Ordering::SeqCst) {
-                if let Err(error) = crate::launchers::main_changed(&handle, false) {
-                    problem(&handle, format!("Could not restore the taskbar icon. {error}"));
-                }
-            }
         }
         _ => {}
     });
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn remember_frame(app: &AppHandle) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(MAIN) else {
         return Ok(());
@@ -243,6 +265,7 @@ fn remember_frame(app: &AppHandle) -> tauri::Result<()> {
 
 /// A screen may have been unplugged since. The outer frame extends past the visible one on
 /// Windows, so the test point lies a little inside it.
+#[cfg(not(windows))]
 fn on_screen(app: &AppHandle, frame: &Frame) -> tauri::Result<bool> {
     let (x, y) = (i64::from(frame.position.x) + 16, i64::from(frame.position.y) + 16);
     Ok(app.available_monitors()?.iter().any(|monitor| {

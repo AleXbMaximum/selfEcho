@@ -3575,11 +3575,13 @@ name = "selfecho-windows"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "base64 0.23.1",
  "clipboard-win",
  "image",
  "libc",
  "log",
  "qrcode",
+ "raw-window-handle",
  "selfecho-core",
  "serde",
  "serde_json",

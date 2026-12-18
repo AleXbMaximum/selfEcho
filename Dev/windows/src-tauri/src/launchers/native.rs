@@ -1,4 +1,4 @@
-//! Both shortcuts live on Tauri's UI thread, independent of the chat WebView. When that
+//! Both shortcuts live on Tauri's UI thread, independent of the WPF window. When that
 //! window closes a minimized native window takes its place on the taskbar.
 
 use super::{
@@ -12,7 +12,7 @@ use std::{
     ptr::{null, null_mut},
     time::Instant,
 };
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use windows_sys::{
     core::w,
     Win32::{
@@ -136,12 +136,8 @@ impl Desktop {
         unsafe {
             ShowWindow(self.taskbar, if enabled && !open { SW_SHOWMINNOACTIVE } else { SW_HIDE });
         }
-        if open && !enabled {
-            if let Some(window) = self.app.get_webview_window(resident::MAIN) {
-                window
-                    .set_skip_taskbar(true)
-                    .map_err(|e| format!("Could not update the taskbar. {e}"))?;
-            }
+        if open {
+            crate::native::taskbar(&self.app, enabled)?;
         }
         Ok(())
     }
@@ -150,18 +146,10 @@ impl Desktop {
         let old = self.prefs.get();
         let next = Preferences { locations, ..old };
         next.validate()?;
-        let window = self
-            .app
-            .get_webview_window(resident::MAIN)
-            .ok_or("The settings window was closed. Open it to change these shortcuts.")?;
         if locations.edge && !old.locations.edge {
             self.show_edge(next.anchor)?;
         }
-        let update_taskbar = |enabled: bool| {
-            window
-                .set_skip_taskbar(!enabled)
-                .map_err(|e| format!("Could not update the taskbar. {e}"))
-        };
+        let update_taskbar = |enabled| crate::native::taskbar(&self.app, enabled);
         let taskbar_changed = locations.taskbar != old.locations.taskbar;
         if taskbar_changed {
             if let Err(error) = update_taskbar(locations.taskbar) {
