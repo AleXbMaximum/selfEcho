@@ -156,8 +156,9 @@ function JoinView() {
   const nearby = store.nearby;
   const target =
     picked !== null && (picked === atAddress || nearby.some((n) => n.id === picked)) ? picked : (nearby[0]?.id ?? atAddress);
-  const digits = code.replace(/\D/g, "");
-  const canJoin = !joining && digits.length === 6 && (target !== atAddress || address.trim() !== "");
+  const digits = code.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/\s/g, "");
+  const invalid = /[^0-9]/.test(digits) || digits.length > 6;
+  const canJoin = !joining && !invalid && digits.length === 6 && (target !== atAddress || address.trim() !== "");
 
   const join = () => {
     if (!canJoin) return;
@@ -225,10 +226,11 @@ function JoinView() {
           placeholder="Six digits"
           inputMode="numeric"
           autoComplete="one-time-code"
-          maxLength={7}
+          aria-invalid={invalid}
           onChange={(e) => setCode(e.target.value)}
         />
       </label>
+      {invalid && <p role="alert">Enter six digits. Spaces and full-width digits are accepted.</p>}
       <div className="pairing-actions">
         <button type="submit" className="button accent" disabled={!canJoin}>
           Join

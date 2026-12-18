@@ -216,6 +216,7 @@ struct JoinView: View {
                 .textFieldStyle(.roundedBorder)
                 .font(.body.monospacedDigit())
                 .onSubmit(join)
+            if invalid { Text("Enter six digits. Spaces and full-width digits are accepted.") }
             HStack {
                 Button("Join", action: join)
                     .buttonStyle(.glassProminent)
@@ -239,11 +240,15 @@ struct JoinView: View {
     }
 
     private var digits: String {
-        code.filter(\.isNumber)
+        code.folding(options: .widthInsensitive, locale: nil).filter { !$0.isWhitespace }
+    }
+
+    private var invalid: Bool {
+        digits.count > 6 || digits.contains { !$0.isASCII || !$0.isNumber }
     }
 
     private var canJoin: Bool {
-        !joining && digits.count == 6 && (target != nil || !address.trimmingCharacters(in: .whitespaces).isEmpty)
+        !joining && !invalid && digits.count == 6 && (target != nil || !address.trimmingCharacters(in: .whitespaces).isEmpty)
     }
 
     private func join() {
