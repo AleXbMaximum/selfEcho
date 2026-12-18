@@ -87,13 +87,6 @@ struct Composer: View {
     }
 
     private func paste(_ contents: PasteboardContents) {
-        let what: String
-        switch contents {
-        case .files(let urls): what = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) files"
-        case .image: what = "the pasted image"
-        case .text, .nothing: return
-        }
-        guard actions.confirmSend(what, to: conversation) else { return }
         Task {
             do {
                 try await actions.sendPasteboard(contents, to: conversation)
@@ -106,7 +99,7 @@ struct Composer: View {
 }
 
 /// An AppKit text view, because Return has to leave an input method's composition alone and
-/// a paste of files or an image needs a separate send confirmation.
+/// pasted attachments go straight to the conversation without replacing the draft.
 struct ComposerField: NSViewRepresentable {
     static let lineHeight: CGFloat = 22
     static let maxHeight: CGFloat = 140

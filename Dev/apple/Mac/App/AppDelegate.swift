@@ -570,26 +570,6 @@ final class MacActions {
         }
     }
 
-    func confirmSend(_ what: String, to target: Conversation) -> Bool {
-        guard let store = delegate?.model.store else { return false }
-        let recipient: String
-        switch target {
-        case .all: recipient = "everyone"
-        case .with(let id):
-            guard let device = store.device(of: target) else {
-                report("That device is no longer in the group.")
-                return false
-            }
-            recipient = "\(device.name) · \(id.prefix(8))"
-        }
-        let alert = NSAlert()
-        alert.messageText = "Send \(what) to \(recipient)?"
-        alert.informativeText = "This sends the attachment immediately. Your typed draft stays in the conversation."
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Send")
-        return alert.runModal() == .alertSecondButtonReturn
-    }
-
     func send(_ urls: [URL], to target: Conversation) {
         guard let store = delegate?.model.store, !urls.isEmpty else {
             report("Only files can be dropped here.")

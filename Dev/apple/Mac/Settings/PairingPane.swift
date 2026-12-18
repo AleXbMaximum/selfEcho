@@ -15,7 +15,6 @@ struct PairingPane: View {
     let startsInviting: Bool
     @State private var mode = Mode.invite
     @State private var error: String?
-    @State private var removing: Device?
 
     var body: some View {
         ScrollView {
@@ -51,12 +50,14 @@ struct PairingPane: View {
                             Spacer()
                             Button("Remove", role: .destructive) {
                                 error = nil
-                                removing = device
+                                do { try store.removeDevice(device.id) }
+                                catch { self.error = userMessage(for: error) }
                             }
                             .buttonStyle(.borderless)
                             .foregroundStyle(.red)
                             .accessibilityLabel("Remove \(device.name)")
                             .accessibilityHint(Format.deviceDetails(device))
+                            .help("Stop syncing this device. Existing messages and files stay.")
                         }
                         .padding(.vertical, 4)
                         Divider()
@@ -70,31 +71,6 @@ struct PairingPane: View {
         }
         .onChange(of: mode) { _, new in
             if new == .join { store.stopInviting() }
-        }
-        .confirmDeviceRemoval($removing, from: store) { error = $0 }
-    }
-}
-
-extension View {
-    func confirmDeviceRemoval(
-        _ removing: Binding<Device?>, from store: SelfEchoStore, onError: @escaping (String) -> Void
-    ) -> some View {
-        let device = removing.wrappedValue
-        return confirmationDialog(
-            "Remove \(device?.name ?? "") from the group?",
-            isPresented: Binding(get: { removing.wrappedValue != nil }, set: { if !$0 { removing.wrappedValue = nil } }),
-            titleVisibility: .visible,
-            presenting: device
-        ) { device in
-            Button("Remove", role: .destructive) {
-                do { try store.removeDevice(device.id) }
-                catch { onError(userMessage(for: error)) }
-            }
-        } message: { device in
-            Text("\(Format.deviceDetails(device))\n\nIt will stop syncing with the group. Existing messages and files will stay. You can pair it again with a new code.")
-        }
-        .onChange(of: store.otherDevices.map(\.id)) { _, ids in
-            if let device, !ids.contains(device.id) { removing.wrappedValue = nil }
         }
     }
 }

@@ -39,10 +39,8 @@ struct DeviceSettingsForm: View {
     @State private var loginError: String?
     @State private var startsAtLogin = SMAppService.mainApp.status == .enabled
     @State private var reviewingRemoved = false
-    @State private var reviewingRetention = false
-    @State private var checkingRetention = false
-    @State private var proposedDays: UInt32?
-    @State private var expiring: UInt64 = 0
+    @State private var expiring: [UInt32: UInt64] = [:]
+    private static let retentionDays: [UInt32] = [30, 90, 180, 365, 730]
     /// The action whose shortcut the next key press sets.
     @State private var recording: ShortcutAction?
     /// Why the last key pressed while recording cannot be a shortcut.
@@ -216,26 +214,16 @@ struct DeviceSettingsForm: View {
                         Text("Keep the folder under")
                         Text("When it fills up, the oldest files go first.")
                     }
-                    Picker(selection: Binding(get: { settings.messageDays }, set: reviewRetention)) {
-                        ForEach(options([30, 90, 180, 365, 730], current: settings.messageDays), id: \.self) { days in
-                            Text(Self.messageDays(days)).tag(UInt32?.some(days))
+                    Picker(selection: binding(\.messageDays)) {
+                        ForEach(options(Self.retentionDays, current: settings.messageDays), id: \.self) { days in
+                            Text(retentionLabel(days, current: settings.messageDays)).tag(UInt32?.some(days))
                         }
                         Text("Forever").tag(UInt32?.none)
                     } label: {
                         Text("Keep messages for")
-                        Text("The same on every device. Previews and text in images stay with the message.")
+                        Text("Applies immediately on every device. Expired messages cannot be restored. Kept messages stay.")
                     }
-                    .disabled(checkingRetention)
-                    .confirmationDialog("Shorten message history on every device?", isPresented: $reviewingRetention, titleVisibility: .visible) {
-                        if let days = proposedDays {
-                            Button("Keep for \(Self.messageDays(days))", role: .destructive) {
-                                change { $0.messageDays = days }
-                            }
-                        }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text("\(Format.messageCount(Int(expiring))) visible on this Mac would expire now. Other devices may have different counts. Kept messages stay. Expired messages cannot be restored.")
-                    }
+                    .task(id: settings.messageDays) { await loadExpiryCounts(current: settings.messageDays) }
                     LabeledContent {
                         Button("Review") { reviewingRemoved = true }
                             .buttonBorderShape(.capsule)
@@ -347,20 +335,23 @@ struct DeviceSettingsForm: View {
         return (values + [current]).sorted()
     }
 
-    private func reviewRetention(_ days: UInt32?) {
-        guard let current = store.settings, days != current.messageDays else { return }
-        guard let days, current.messageDays.map({ days < $0 }) ?? true else {
-            change { $0.messageDays = days }
-            return
-        }
-        checkingRetention = true
-        Task {
-            defer { checkingRetention = false }
-            do {
-                expiring = try await store.expiringCount(days: days)
-                proposedDays = days
-                reviewingRetention = true
-            } catch { self.error = userMessage(for: error) }
+    private func retentionLabel(_ days: UInt32, current: UInt32?) -> String {
+        let label = Self.messageDays(days)
+        guard current.map({ days < $0 }) ?? true, let count = expiring[days] else { return label }
+        return count == 1 ? "\(label) · 1 expires here" : "\(label) · \(count) expire here"
+    }
+
+    private func loadExpiryCounts(current: UInt32?) async {
+        expiring = [:]
+        do {
+            var counts: [UInt32: UInt64] = [:]
+            for days in Self.retentionDays where current.map({ days < $0 }) ?? true {
+                counts[days] = try await store.expiringCount(days: days)
+                guard !Task.isCancelled else { return }
+            }
+            expiring = counts
+        } catch {
+            if !Task.isCancelled { self.error = userMessage(for: error) }
         }
     }
 

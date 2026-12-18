@@ -9,7 +9,6 @@ struct Sidebar: View {
     @Bindable var navigation: MainNavigation
     let actions: MacActions
     @State private var dropTarget: Conversation?
-    @State private var removing: Device?
 
     var body: some View {
         List(selection: selection) {
@@ -49,7 +48,6 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .confirmDeviceRemoval($removing, from: store, onError: store.report)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 if store.isPaused {
@@ -89,9 +87,11 @@ struct Sidebar: View {
         }
         Button("Copy device ID") { actions.copy(device.id) }
         Divider()
-        Button("Remove device…", systemImage: "minus.circle", role: .destructive) {
-            removing = device
+        Button("Remove \(device.name) · \(device.id.prefix(8)) from group", systemImage: "minus.circle", role: .destructive) {
+            do { try store.removeDevice(device.id) }
+            catch { store.report(userMessage(for: error)) }
         }
+        .help("Stop syncing this device. Existing messages and files stay.")
     }
 
     private func entry(_ conversation: Conversation, @ViewBuilder label: () -> some View) -> some View {

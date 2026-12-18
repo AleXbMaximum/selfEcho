@@ -8,8 +8,6 @@ public struct MessageView: View {
     let store: SelfEchoStore
     @State private var hovering = false
     @State private var error: String?
-    /// The messages a Recall asked about, until the user answers.
-    @State private var recalling: [String]?
     @Environment(\.cardHandlers) private var handlers
     @Environment(\.messageChoosing) private var choosing
 
@@ -87,26 +85,6 @@ public struct MessageView: View {
             withAnimation(.snappy(duration: 0.18)) { hovering = over }
         }
         .contextMenu { menu }
-        .confirmationDialog(
-            recallQuestion,
-            isPresented: Binding(get: { recalling != nil }, set: { if !$0 { recalling = nil } }),
-            titleVisibility: .visible,
-            presenting: recalling
-        ) { ids in
-            Button("Recall", role: .destructive) {
-                Task {
-                    do { try await store.recall(ids) }
-                    catch { store.report(userMessage(for: error)) }
-                }
-            }
-        } message: { ids in
-            Text(Format.recallConsequence(count: ids.count))
-        }
-    }
-
-    private var recallQuestion: String {
-        guard let recalling else { return "" }
-        return "Recall \(Format.messageCount(recalling.count)) from every device?"
     }
 
     @ViewBuilder
@@ -232,9 +210,13 @@ public struct MessageView: View {
             attempt($error) { try store.setKept(message, !message.kept) }
         }
         Divider()
-        Button(ids.count > 1 ? "Recall \(Format.messageCount(ids.count))…" : "Recall…", role: .destructive) {
-            recalling = ids
+        Button("Recall \(Format.messageCount(ids.count)) from all devices", role: .destructive) {
+            Task {
+                do { try await store.recall(ids) }
+                catch { store.report(userMessage(for: error)) }
+            }
         }
+        .help(Format.recallConsequence(count: ids.count))
     }
 
     private var selectionCopy: AttachmentCopy? {

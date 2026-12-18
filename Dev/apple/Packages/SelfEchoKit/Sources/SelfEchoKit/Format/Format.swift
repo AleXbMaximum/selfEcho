@@ -159,12 +159,9 @@ public enum Format {
         counted(UInt64(count), "message", "messages")
     }
 
-    /// What a recall does, said before it is confirmed.
     public static func recallConsequence(count: Int) -> String {
-        let what = count > 1
-            ? "Every device deletes them, along with any copies selfEcho saved of their files."
-            : "Every device deletes it, along with any copy selfEcho saved of its file."
-        return what + " This cannot be undone."
+        let what = count == 1 ? "this message" : "these messages"
+        return "Permanently delete \(what) from all devices. selfEcho removes its unchanged copies only when no other message uses them. Originals you sent stay in place."
     }
 
     public static func filterName(_ filter: Filter) -> String {
