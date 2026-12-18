@@ -92,6 +92,7 @@ export async function demoHost(query: URLSearchParams): Promise<Host> {
     jpegQuality: 92,
     autoOcrScreenshots: true,
     autoOcrPastedImages: true,
+    autoOcrReceivedImages: true,
     ocrLanguage: null,
   };
   let firewall: Firewall = (mode !== null && firewalls[mode]) || { kind: "open" };
@@ -353,6 +354,7 @@ export async function demoHost(query: URLSearchParams): Promise<Host> {
     join: (_device, code) => joined(code),
     joinAddress: (_address, code) => joined(code),
     settings: () => later(() => settings),
+    expiringCount: (days) => later(() => messages.filter((m) => !m.kept && m.atMs < Date.now() - days * 86_400_000).length),
     changeSettings: (next) =>
       later(() => {
         if (next.name.trim() === "") throw "A device needs a name.";
@@ -441,6 +443,10 @@ export async function demoHost(query: URLSearchParams): Promise<Host> {
     openFile: () => later(() => null),
     reveal: () => later(() => null),
     copyText: (text) => navigator.clipboard.writeText(text).then(() => null),
+    saveAs: async () => { throw new Error("The browser demo has no local files to save."); },
+    dragFile: async () => { throw new Error("Drag files in the desktop app."); },
+    copyFiles: async () => { throw new Error("The browser demo has no local files. Copy files in the desktop app."); },
+    copyImage: async () => { throw new Error("The browser demo has only previews. Copy images in the desktop app."); },
     firewallState: () => later(() => firewall),
     allowFirewall: () =>
       later(() => {

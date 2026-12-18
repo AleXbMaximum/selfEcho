@@ -127,6 +127,22 @@ impl Engine {
         self.show(found)
     }
 
+    pub(super) fn offer_image_text(&self, messages: &[Message]) {
+        for message in messages {
+            if let Content::File { file } = &message.content {
+                if !message.is_mine
+                    && matches!(file.here, Here::Yes { .. })
+                    && file
+                        .image
+                        .as_ref()
+                        .is_some_and(|image| image.text.is_none() && image.markdown.is_none())
+                {
+                    self.events.send(Event::ImageReady { id: message.id.clone() });
+                }
+            }
+        }
+    }
+
     pub(super) fn changed(&self, ids: impl IntoIterator<Item = EntryId>) -> Result<()> {
         for messages in chunks(self.views(ids)?) {
             self.events.send(Event::Changed { messages });

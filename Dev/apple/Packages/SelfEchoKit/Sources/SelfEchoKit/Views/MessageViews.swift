@@ -21,7 +21,7 @@ public struct MessageView: View {
     public var body: some View {
         let chosen = choosing?.isChosen(message.id) ?? false
         VStack(alignment: message.isMine ? .trailing : .leading, spacing: 4) {
-            content
+            draggableContent
                 .overlay {
                     if chosen {
                         RoundedRectangle(cornerRadius: SelfEchoMetrics.bubbleRadius + 3, style: .continuous)
@@ -30,16 +30,52 @@ public struct MessageView: View {
                             .allowsHitTesting(false)
                     }
                 }
-                .overlay(alignment: message.isMine ? .topLeading : .topTrailing) {
-                    keepButton
-                        .offset(x: message.isMine ? -34 : 34)
-                }
                 .contentShape(.rect(cornerRadius: SelfEchoMetrics.bubbleRadius))
                 .onTapGesture(perform: click)
-                .draggable(MessageTransfer(ids: carried)) {
-                    MessageDragPreview(message: message, count: carried.count)
-                }
                 .accessibilityAddTraits(chosen ? .isSelected : [])
+                .overlay(alignment: message.isMine ? .topLeading : .topTrailing) {
+                    HStack(spacing: 4) {
+                        keepButton
+                        if hovering, case .text = message.content {
+                            Image(systemName: "arrowshape.turn.up.right")
+                                .frame(width: 26, height: 26)
+                                .contentShape(.rect)
+                                .help("Drag to a conversation to forward")
+                                .draggable(MessageTransfer(ids: carried)) {
+                                    MessageDragPreview(message: message, count: carried.count)
+                                }
+                        }
+                        if hovering, let copy = AttachmentCopy.preferred(for: [message]) {
+                            Button { handlers.copyAttachment(copy) } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.caption.weight(.medium))
+                                    .frame(width: 26, height: 26)
+                                    .contentShape(.circle)
+                            }
+                            .buttonStyle(.plain)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .help(copy.title)
+                            .accessibilityLabel(copy.title)
+                            #if os(macOS)
+                            if case .file(let file) = message.content, case .yes(let path) = file.here {
+                                FileDragHandle(url: URL(filePath: path), report: store.report)
+                                    .frame(width: 26, height: 26)
+                                    .help("Drag the file to Finder or another app")
+                            }
+                            #endif
+                        }
+                    }
+                    .fixedSize()
+                    .alignmentGuide(.leading) { $0.width + 6 }
+                    .alignmentGuide(.trailing) { _ in -6 }
+                }
+                .padding(message.isMine ? .leading : .trailing, 94)
+            if store.recognizing.contains(message.id) {
+                Text("Recognizing text…").font(.callout)
+            }
+            if let failure = store.recognitionErrors[message.id] {
+                Text(failure).font(.callout).textSelection(.enabled)
+            }
             if let error {
                 Text(error)
                     .font(.caption)
@@ -71,6 +107,17 @@ public struct MessageView: View {
     private var recallQuestion: String {
         guard let recalling else { return "" }
         return "Recall \(Format.messageCount(recalling.count)) from every device?"
+    }
+
+    @ViewBuilder
+    private var draggableContent: some View {
+        if case .text = message.content {
+            content
+        } else {
+            content.draggable(MessageTransfer(ids: carried)) {
+                MessageDragPreview(message: message, count: carried.count)
+            }
+        }
     }
 
     @ViewBuilder
@@ -130,10 +177,24 @@ public struct MessageView: View {
 
     @ViewBuilder
     private var menu: some View {
+        let ids = carried
         switch message.content {
         case .text(let text):
             Button("Copy") { handlers.copy(text) }
         case .file(let file):
+            let copy = AttachmentCopy.preferred(for: [message])
+            if ids.count > 1, let selectionCopy {
+                Button(selectionCopy.title) { handlers.copyAttachment(selectionCopy) }
+            } else if copy != nil {
+                if file.kind == .image {
+                    Button("Copy image") { handlers.copyAttachment(.image(message.id)) }
+                }
+                Button("Copy file") { handlers.copyAttachment(.files([message.id])) }
+            }
+            if copy != nil {
+                Button("Save As…") { handlers.saveAs(message.id) }
+                if !opens { Button("Open") { handlers.open(message) } }
+            }
             if opens {
                 Button(file.kind == .video ? "Play" : "Open") { handlers.open(message) }
             }
@@ -148,15 +209,17 @@ public struct MessageView: View {
             if let text = recognized?.text {
                 Button("Copy text") { handlers.copy(text) }
             }
-            if recognized?.isEmpty == false {
+            if file.image != nil, recognized?.isEmpty == false || copy != nil {
                 Button("Inspect text & Markdown") { handlers.inspectOcr(message) }
             }
             if file.image != nil, case .yes = file.here {
-                Button("Recognize text") { handlers.recognizeText(message) }
+                Button(store.recognizing.contains(message.id) ? "Recognizing…" : "Recognize text") {
+                    handlers.recognizeText(message)
+                }
+                .disabled(store.recognizing.contains(message.id))
             }
         }
         Divider()
-        let ids = carried
         Menu(ids.count > 1 ? "Send \(Format.messageCount(ids.count)) to" : "Send to") {
             ForEach(store.sendTargets, id: \.self) { target in
                 Button(Format.sendTarget(store.device(of: target)?.name)) {
@@ -172,6 +235,11 @@ public struct MessageView: View {
         Button(ids.count > 1 ? "Recall \(Format.messageCount(ids.count))…" : "Recall…", role: .destructive) {
             recalling = ids
         }
+    }
+
+    private var selectionCopy: AttachmentCopy? {
+        guard let choosing else { return nil }
+        return AttachmentCopy.preferred(for: store.timeline.messages.filter { choosing.isChosen($0.id) })
     }
 }
 
@@ -225,6 +293,7 @@ struct TextBubble: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: SelfEchoMetrics.bubbleRadius, style: .continuous)
         Text(text)
+            .textSelection(.enabled)
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .background(

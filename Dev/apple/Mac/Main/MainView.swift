@@ -2,7 +2,6 @@ import AppKit
 import SelfEchoCore
 import SelfEchoKit
 import QuickLook
-import Synchronization
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -79,6 +78,8 @@ struct MainView: View {
             reveal: { actions.reveal($0) },
             open: { open($0) },
             copy: { actions.copy($0) },
+            saveAs: { actions.saveAs($0) },
+            copyAttachment: { actions.copyAttachment($0) },
             forward: { actions.forward($0, to: $1) },
             inspectOcr: { inspecting = $0 },
             recognizeText: { actions.recognizeText($0) }
@@ -114,12 +115,12 @@ struct MainView: View {
         }
         .overlay {
             if dropTargeted {
-                GlassDropOverlay(title: Format.sendPrompt(to: openDevice?.name))
+                GlassDropOverlay(title: dropPrompt)
             }
         }
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
             let conversation = store.timeline.conversation
-            DroppedFiles.load(providers) { urls in send(urls, to: conversation) }
+            actions.drop(providers, to: conversation)
             return true
         }
     }
@@ -148,6 +149,15 @@ struct MainView: View {
         searchFocused || !navigation.search.isEmpty
     }
 
+    private var dropPrompt: String {
+        switch store.timeline.conversation {
+        case .all: return Format.sendPrompt(to: nil)
+        case .with(let id):
+            guard let device = openDevice else { return "Device no longer available" }
+            return Format.sendPrompt(to: "\(device.name) · \(id.prefix(8))")
+        }
+    }
+
     private var openDevice: Device? {
         store.device(of: store.timeline.conversation)
     }
@@ -168,6 +178,10 @@ struct MainView: View {
     /// An image large, or a video played; one whose file is not here shows its preview.
     private func open(_ message: Message) {
         guard case .file(let file) = message.content else { return }
+        if file.kind == .pdf || file.kind == .other {
+            actions.openFile(message.id)
+            return
+        }
         guard case .yes(let path) = file.here, FileManager.default.fileExists(atPath: path) else {
             if file.image != nil || file.video != nil { previewing = message }
             return
@@ -180,19 +194,6 @@ struct MainView: View {
         }
     }
 
-    private func send(_ urls: [URL], to conversation: Conversation) {
-        guard !urls.isEmpty else {
-            actions.report("Only files can be dropped here.")
-            return
-        }
-        Task {
-            do {
-                try await store.sendFiles(urls, to: conversation)
-            } catch {
-                actions.report(userMessage(for: error))
-            }
-        }
-    }
 }
 
 private struct ActivityStatus: View {
@@ -328,36 +329,6 @@ struct FilterMenu: View {
         case .videos: "film"
         case .pdfs: "doc.richtext"
         case .otherFiles: "doc"
-        }
-    }
-}
-
-/// Collects the file URLs of dropped items, which the providers deliver on their own queues.
-enum DroppedFiles {
-    static func load(_ providers: [NSItemProvider], then deliver: @escaping @MainActor ([URL]) -> Void) {
-        let urls = Collected()
-        let group = DispatchGroup()
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            group.enter()
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                if let url { urls.append(url) }
-                group.leave()
-            }
-        }
-        group.notify(queue: .main) {
-            MainActor.assumeIsolated { deliver(urls.all) }
-        }
-    }
-
-    private final class Collected: Sendable {
-        private let urls = Mutex<[URL]>([])
-
-        func append(_ url: URL) {
-            urls.withLock { $0.append(url) }
-        }
-
-        var all: [URL] {
-            urls.withLock { $0 }
         }
     }
 }

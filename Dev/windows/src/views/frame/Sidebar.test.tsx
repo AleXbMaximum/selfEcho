@@ -70,7 +70,7 @@ describe("removing a device", () => {
     expect(menus[0]!.title).toContain("Device ID def56789");
     expect(menus[1]!.title).toContain("Device ID abc01234");
     const ask = () => {
-      const item = document.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+      const item = document.querySelector<HTMLButtonElement>('[role="menuitem"].is-danger')!;
       expect(item.textContent).toBe("Remove device…");
       flushSync(() => item.click());
       return container.querySelector<HTMLDialogElement>("dialog")!;
@@ -98,7 +98,7 @@ describe("removing a device", () => {
     const { store, container } = await sidebarWith([peer]);
     const remove = vi.spyOn(store.host.commands, "removeDevice");
     flushSync(() => container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
-    flushSync(() => document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
+    flushSync(() => document.querySelector<HTMLButtonElement>('[role="menuitem"].is-danger')!.click());
     expect(container.querySelector("dialog")).not.toBeNull();
     vi.spyOn(store.host.commands, "devices").mockResolvedValue([local]);
     await store.refreshDevices();
@@ -111,7 +111,7 @@ describe("removing a device", () => {
     const failure = "Could not save the change.";
     vi.spyOn(store.host.commands, "removeDevice").mockRejectedValueOnce(failure);
     flushSync(() => container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
-    flushSync(() => document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
+    flushSync(() => document.querySelector<HTMLButtonElement>('[role="menuitem"].is-danger')!.click());
     container.querySelector<HTMLButtonElement>("dialog .danger-fill")!.click();
     await vi.waitFor(() => expect(store.problems[0]?.text).toBe(failure));
     expect(store.otherDevices).toEqual([peer]);
@@ -131,4 +131,17 @@ describe("entryAt", () => {
     hit.mockReturnValue(null);
     expect(entryAt(0, 0), "outside the window").toEqual({ kind: "none" });
   });
+});
+
+it("copies a peer's full ID or last address from its own menu", async () => {
+  const away = { ...peer, id: "abc01234".repeat(8), online: false };
+  const { store, addresses } = await sidebarWith([away]);
+  const copy = vi.spyOn(store.host.commands, "copyText").mockResolvedValue(null);
+  for (const label of ["Copy device ID", "Copy last IP address"]) {
+    flushSync(() => addresses[1]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+    const items = document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+    flushSync(() => [...items].find((item) => item.textContent === label)!.click());
+  }
+  expect(copy.mock.calls).toEqual([[away.id], [away.ip]]);
+  expect(store.conversation).toEqual(everyone);
 });

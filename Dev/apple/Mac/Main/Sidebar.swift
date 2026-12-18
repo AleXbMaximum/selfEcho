@@ -14,7 +14,7 @@ struct Sidebar: View {
     var body: some View {
         List(selection: selection) {
             entry(.all) {
-                Label(Format.conversationTitle(nil), systemImage: "bubble.left.and.bubble.right")
+                Label(dropTarget == .all ? "Send to everyone" : Format.conversationTitle(nil), systemImage: "bubble.left.and.bubble.right")
                     .padding(.vertical, 4)
             }
             if !store.devices.isEmpty {
@@ -25,10 +25,10 @@ struct Sidebar: View {
                         } else {
                             entry(.with(device: device.id)) {
                                 HStack(spacing: 0) {
-                                    DeviceRow(device: device)
+                                    DeviceRow(device: device, targeted: dropTarget == .with(device: device.id))
                                     Spacer(minLength: 4)
                                     Menu {
-                                        removeButton(device)
+                                        deviceMenu(device)
                                     } label: {
                                         Image(systemName: "ellipsis")
                                             .frame(width: 22, height: 22)
@@ -42,7 +42,7 @@ struct Sidebar: View {
                                     .accessibilityHint(Format.deviceDetails(device))
                                 }
                             }
-                            .contextMenu { removeButton(device) }
+                            .contextMenu { deviceMenu(device) }
                         }
                     }
                 }
@@ -82,7 +82,13 @@ struct Sidebar: View {
         }
     }
 
-    private func removeButton(_ device: Device) -> some View {
+    @ViewBuilder
+    private func deviceMenu(_ device: Device) -> some View {
+        if let ip = device.ip {
+            Button(device.online ? "Copy IP address" : "Copy last IP address") { actions.copy(ip) }
+        }
+        Button("Copy device ID") { actions.copy(device.id) }
+        Divider()
         Button("Remove device…", systemImage: "minus.circle", role: .destructive) {
             removing = device
         }
@@ -161,7 +167,7 @@ struct ConversationDrop: DropDelegate {
             }
             return true
         }
-        DroppedFiles.load(info.itemProviders(for: [.fileURL])) { urls in actions.send(urls, to: conversation) }
+        actions.drop(info.itemProviders(for: [.fileURL]), to: conversation)
         return true
     }
 }
@@ -208,6 +214,7 @@ struct PausedLine: View {
 
 struct DeviceRow: View {
     let device: Device
+    var targeted = false
 
     var body: some View {
         Label {
@@ -220,9 +227,9 @@ struct DeviceRow: View {
                         .fill(dotColor)
                         .frame(width: 7, height: 7)
                         .accessibilityHidden(true)
-                    Text(Format.deviceStatus(device))
+                    Text(targeted ? "Send · \(device.id.prefix(8))" : Format.deviceStatus(device))
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(targeted ? Color.primary : Color.secondary)
                         .lineLimit(1)
                 }
                 Text(verbatim: Format.deviceIP(device))

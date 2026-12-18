@@ -1,4 +1,4 @@
-import { type MouseEvent, useState } from "react";
+import { type MouseEvent, useRef, useState } from "react";
 import type { FileCard, FileKind, Message } from "../../bindings";
 import { recipientName, sendTargets } from "../../model/conversation";
 import { counted, ocrOf, videoLength } from "../../model/format";
@@ -8,6 +8,7 @@ import { pressMessage } from "../chat/messageDrag";
 import { Icon, type IconName } from "../controls/Icon";
 import { CopyButton, Dialog, FileName, InlineError, Menu, type MenuItem, type MenuSection } from "../controls/controls";
 import { type Attempts, useAttempt, useStore } from "../useStore";
+import { copyActions, copyMenu, fileMenu, imageTextMenu, selectionCopy } from "./copy";
 import { ArrivingBar, FileActionButton, KeepButton, OcrCopyButtons, perform, Preview } from "./fileParts";
 
 export const kindIcons: Record<FileKind, IconName> = { image: "image", video: "video", pdf: "pdf", other: "file" };
@@ -31,6 +32,8 @@ export function MessageView({ message, found }: { message: Message; found?: bool
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const [recalling, setRecalling] = useState<readonly string[] | null>(null);
   const content = message.content;
+  const dragStart = useRef<{ x: number; y: number } | null>(null);
+  const primary = copyActions(store, message)[0];
   const selected = store.selection.ids.has(message.id);
   const classes = ["message", message.isMine ? "is-mine" : "", found ? "is-found" : "", selected ? "is-selected" : ""].filter(Boolean).join(" ");
 
@@ -57,13 +60,14 @@ export function MessageView({ message, found }: { message: Message; found?: bool
           store.select(message.id, { toggle: false, range: false });
         }}
         onContextMenu={(e) => {
+          if (e.target instanceof Element && e.target.closest(".selectable") && window.getSelection()?.toString()) return;
           e.preventDefault();
           setMenuAt({ x: e.clientX, y: e.clientY });
         }}
       >
         <div className="message-line">
           {content.kind === "text" ? (
-            <p className="bubble">{content.text}</p>
+            <p className="bubble selectable">{content.text}</p>
           ) : content.file.image ? (
             <ImageCard message={message} file={content.file} tries={tries} />
           ) : content.file.video ? (
@@ -72,13 +76,46 @@ export function MessageView({ message, found }: { message: Message; found?: bool
             <FileCardView message={message} file={content.file} tries={tries} />
           )}
           <div className={message.kept ? "message-tools is-kept" : "message-tools"}>
-            {content.kind === "text" && <CopyButton compact label="Copy" copy={() => store.copy(content.text)} onError={tries.fail} />}
+            {content.kind === "text" && (
+              <span className="forward-grip" title="Drag to a conversation to forward" aria-label="Drag to forward">
+                <Icon name="sendTo" />
+              </span>
+            )}
+            {content.kind === "file" && primary && (
+              <button
+                type="button"
+                className="icon-button small file-grip"
+                title="Drag the file to Explorer or another app. Click to save a copy."
+                aria-label="Save As or drag file"
+                onPointerDown={(e) => {
+                  if (e.button !== 0) return;
+                  dragStart.current = { x: e.clientX, y: e.clientY };
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                }}
+                onPointerMove={(e) => {
+                  const start = dragStart.current;
+                  if (!start || !(e.buttons & 1) || Math.hypot(e.clientX - start.x, e.clientY - start.y) < 5) return;
+                  dragStart.current = null;
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                  tries.attempt(() => store.dragFile(message.id));
+                }}
+                onPointerCancel={() => { dragStart.current = null; }}
+                onClick={(e) => {
+                  if (dragStart.current || e.detail === 0) tries.attempt(() => store.host.commands.saveAs(message.id));
+                  dragStart.current = null;
+                }}
+              >
+                <Icon name="down" />
+              </button>
+            )}
+            {primary && <CopyButton compact {...primary} onError={tries.fail} />}
             <KeepButton message={message} attempt={tries.attempt} />
             <button
               type="button"
               className="icon-button small"
               aria-label="More"
               aria-haspopup="menu"
+              aria-expanded={menuAt !== null}
               title="More, including Send to"
               onClick={(e) => {
                 const box = e.currentTarget.getBoundingClientRect();
@@ -90,7 +127,8 @@ export function MessageView({ message, found }: { message: Message; found?: bool
           </div>
         </div>
         {selected && <span className="visually-hidden">Selected</span>}
-        <InlineError text={tries.error} />
+        {store.recognizing.has(message.id) && <span role="status">Recognizing text…</span>}
+        <InlineError text={store.ocrErrors.get(message.id) ?? tries.error} />
         {menuAt && (
           <Menu at={menuAt} label="Message" sections={messageMenu(store, message, tries, setRecalling)} onClose={() => setMenuAt(null)} />
         )}
@@ -107,12 +145,13 @@ function messageMenu(
   tries: Attempts,
   askRecall: (ids: readonly string[]) => void,
 ): MenuSection[] {
-  const first: MenuItem[] = [];
+  const ids = store.carried(message.id);
+  const multiple = ids.length > 1 && selectionCopy(store);
+  const first: MenuItem[] = copyMenu(multiple ? [multiple] : copyActions(store, message), tries);
   const content = message.content;
-  if (content.kind === "text") {
-    first.push({ label: "Copy", icon: "copy", run: () => tries.attempt(() => store.copy(content.text)) });
-  } else {
+  if (content.kind === "file") {
     const file = content.file;
+    first.push(...fileMenu(store, message, tries));
     if (opens(message)) {
       const video = file.kind === "video";
       first.push({ label: video ? "Play" : "Open", icon: video ? "play" : "open", run: () => store.view(message) });
@@ -124,12 +163,7 @@ function messageMenu(
       icon: icons[action.kind],
       run: () => tries.attempt(() => perform(store, action, file.hash)),
     });
-    const { markdown, text } = ocrOf(file);
-    if (markdown !== "") first.push({ label: "Copy Markdown", icon: "copy", run: () => tries.attempt(() => store.copy(markdown)) });
-    if (text !== "") first.push({ label: "Copy text", icon: "copy", run: () => tries.attempt(() => store.copy(text)) });
-    if (file.image && file.here.kind === "yes") {
-      first.push({ label: "Recognize text", icon: "text", run: () => tries.attempt(() => store.host.commands.recognizeImage(message.id)) });
-    }
+    first.push(...imageTextMenu(store, message, tries));
   }
   first.push({
     label: message.kept ? "Don't keep" : "Keep",
@@ -137,7 +171,6 @@ function messageMenu(
     run: () => tries.attempt(() => store.setKept(message, !message.kept)),
   });
   const sections: MenuSection[] = [{ items: first }];
-  const ids = store.carried(message.id);
   const sendTo = sendToSection(store, ids);
   if (sendTo) sections.push(sendTo);
   sections.push({

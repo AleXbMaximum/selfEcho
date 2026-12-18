@@ -3,9 +3,10 @@ import type { Message } from "../../bindings";
 import { day, directMark, time } from "../../model/format";
 import { userText } from "../../model/userText";
 import { Icon, type IconName } from "../controls/Icon";
-import { EmptyState, InfoBar, Spinner } from "../controls/controls";
+import { EmptyState, InfoBar, InlineError, Menu, Spinner } from "../controls/controls";
+import { copyActions, copyMenu, fileMenu, imageTextMenu } from "../messages/copy";
 import { kindIcons } from "../messages/MessageView";
-import { useStore } from "../useStore";
+import { useAttempt, useStore } from "../useStore";
 
 /** Waits for a pause in typing before asking the core. */
 const typingPause = 200;
@@ -29,7 +30,10 @@ export function SearchPage({ words }: { words: string }) {
           setError(null);
         },
         (failure: unknown) => {
-          if (current) setError(userText(failure));
+          if (current) {
+            setFound(null);
+            setError(userText(failure));
+          }
         },
       );
     }, typingPause);
@@ -38,7 +42,7 @@ export function SearchPage({ words }: { words: string }) {
       clearTimeout(timer);
       stopListening();
     };
-  }, [store, words]);
+  }, [store, words, store.searchRevision]);
 
   useEffect(
     () =>
@@ -83,6 +87,9 @@ export function SearchPage({ words }: { words: string }) {
 
 function Result({ message }: { message: Message }) {
   const store = useStore();
+  const tries = useAttempt();
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const actions = [...copyMenu(copyActions(store, message), tries), ...fileMenu(store, message, tries), ...imageTextMenu(store, message, tries)];
   const content = message.content;
   let icon: IconName = "chat";
   let summary: string;
@@ -100,16 +107,32 @@ function Result({ message }: { message: Message }) {
   }
   const mark = directMark(message);
   return (
-    <button type="button" className="row result" title={where} onClick={() => void store.goTo(message)}>
-      <Icon name={icon} size={20} className="file-icon" />
-      <span className="row-text">
-        <span className="result-meta">
-          {message.fromName}, {day(message.atMs)} {time(message.atMs)}
-          {mark !== null && <span className="direct-mark">, {mark}</span>}
+    <>
+      <button
+        type="button"
+        className="row result"
+        title={where}
+        onClick={() => void store.goTo(message)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (actions.length > 0) setMenuAt({ x: e.clientX, y: e.clientY });
+        }}
+      >
+        <Icon name={icon} size={20} className="file-icon" />
+        <span className="row-text">
+          <span className="result-meta">
+            {message.fromName}, {day(message.atMs)} {time(message.atMs)}
+            {mark !== null && <span className="direct-mark">, {mark}</span>}
+          </span>
+          <span className="result-summary">{summary}</span>
+          {detail !== null && <span className="row-description result-detail">{detail}</span>}
         </span>
-        <span className="result-summary">{summary}</span>
-        {detail !== null && <span className="row-description result-detail">{detail}</span>}
-      </span>
-    </button>
+      </button>
+      {menuAt && actions.length > 0 && (
+        <Menu at={menuAt} label="Search result" sections={[{ items: actions }]} onClose={() => setMenuAt(null)} />
+      )}
+      {store.recognizing.has(message.id) && <span role="status">Recognizing text…</span>}
+      <InlineError text={store.ocrErrors.get(message.id) ?? tries.error} />
+    </>
   );
 }

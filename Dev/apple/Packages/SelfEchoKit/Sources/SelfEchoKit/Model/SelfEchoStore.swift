@@ -34,11 +34,16 @@ public final class SelfEchoStore {
     public private(set) var invitationOutcome: String?
     public private(set) var problems: [Problem] = []
     public private(set) var progress: [String: FileProgress] = [:]
+    /// Search results can be outside the timeline when a file arrives or gains recognized text.
+    public private(set) var searchRevision: UInt64 = 0
     public private(set) var isPaused = false
 
     private let expired = PassthroughSubject<Set<String>, Never>()
     public var expirations: AnyPublisher<Set<String>, Never> { expired.eraseToAnyPublisher() }
 
+    @ObservationIgnored public var onImageReady: ((String) -> Void)?
+    public var recognizing: Set<String> = []
+    public var recognitionErrors: [String: String] = [:]
     /// New messages, this device's included, in the order they arrived.
     @ObservationIgnored public var onAdded: (([Message]) -> Void)?
 
@@ -152,20 +157,30 @@ public final class SelfEchoStore {
     }
 
     /// Shares files where they are, in order, and stops at the first that fails.
-    public func sendFiles(_ urls: [URL], to conversation: Conversation) async throws {
-        for url in urls {
-            try await sendFile(url, to: conversation)
+    public func sendFiles(
+        _ urls: [URL], to conversation: Conversation, onSent: (Message) -> Void = { _ in }
+    ) async throws {
+        for (index, url) in urls.enumerated() {
+            do { onSent(try await sendFile(url, to: conversation)) }
+            catch {
+                guard index > 0 else { throw error }
+                throw CocoaError(.fileReadUnknown, userInfo: [
+                    NSLocalizedDescriptionKey: "Sent \(index) of \(urls.count) files. \(userMessage(for: error))"
+                ])
+            }
         }
     }
 
     /// Shares a file where it is. An image gets a preview first, a video its poster and size.
-    public func sendFile(_ url: URL, to conversation: Conversation) async throws {
+    @discardableResult
+    public func sendFile(_ url: URL, to conversation: Conversation) async throws -> Message {
         let to = Self.recipient(of: conversation)
         let preview = try await Task.detached { try await FilePreviewMaker.preview(ofFileAt: url) }.value
         let (message, number) = try await read { core in
             try core.sendFile(path: url.path(percentEncoded: false), preview: preview, to: to)
         }
         place(message, asOf: number)
+        return message
     }
 
     /// Saves bytes that are not a file yet, such as a pasted image, and shares them.
@@ -240,6 +255,18 @@ public final class SelfEchoStore {
         try await offMain { core in try core.joinAddress(address: address, code: code) }
     }
 
+    public func original(_ id: String) async throws -> URL {
+        let current = try await message(id)
+        guard case .file(let file) = current.content, case .yes(let path) = file.here else {
+            throw SelfEchoError.NotFound(message: "Get the file on this device first.")
+        }
+        return URL(filePath: path)
+    }
+
+    public func expiringCount(days: UInt32) async throws -> UInt64 {
+        try await offMain { core in try core.expiringCount(days: days) }
+    }
+
     public func changeSettings(_ new: DeviceSettings) throws {
         try core.changeSettings(settings: new)
         refreshSettings()
@@ -274,14 +301,19 @@ public final class SelfEchoStore {
     func apply(_ numbered: NumberedEvent) {
         let number = numbered.number
         switch numbered.event {
+        case .imageReady(let id): onImageReady?(id)
         case .added(let messages):
+            searchRevision = number
             timeline.add(messages, number: number)
             forgetFinishedProgress(messages)
             onAdded?(messages)
         case .changed(let messages):
+            searchRevision = number
             timeline.change(messages, number: number)
             forgetFinishedProgress(messages)
         case .expired(let ids):
+            searchRevision = number
+            for id in ids { recognitionErrors[id] = nil }
             expired.send(Set(ids))
             timeline.expire(ids, number: number)
         case .devices:

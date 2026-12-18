@@ -25,6 +25,15 @@ public enum OCRError: LocalizedError, Equatable {
 /// paragraphs, lists, and tables) with `RecognizeTextRequest` fallback only when document OCR finds
 /// no text. The core words what Vision found as plain text and Markdown.
 public enum VisionRecognizer {
+    /// With English first, Vision can read the Latin part of a mixed line and drop its Chinese.
+    /// Keep automatic detection for other scripts, with both forms of Chinese ahead of English.
+    static func languages(supported: [Locale.Language]) -> [Locale.Language] {
+        ["zh-Hans", "zh-Hant", "en-US"].compactMap { tag in
+            let wanted = Locale.Language(identifier: tag)
+            return supported.first { $0.minimalIdentifier == wanted.minimalIdentifier }
+        }
+    }
+
     /// Vision's time grows with the pixels it reads: a whole 5K capture took about 12 seconds.
     /// Larger images are read scaled down to this many pixels, which still leaves 11-point text
     /// on a 6K display at 2x some 16 pixels tall.
@@ -142,6 +151,7 @@ public enum VisionRecognizer {
     /// `RecognizeDocumentsRequest` flattens code and headings into paragraphs.
     private static func readDocument(_ image: CGImage) async throws -> OcrInput? {
         var request = RecognizeDocumentsRequest()
+        request.textRecognitionOptions.recognitionLanguages = languages(supported: request.supportedRecognitionLanguages)
         request.textRecognitionOptions.automaticallyDetectLanguage = true
         request.textRecognitionOptions.useLanguageCorrection = true
         request.barcodeDetectionOptions.enabled = false
@@ -179,9 +189,18 @@ public enum VisionRecognizer {
             }
             for paragraph in document.paragraphs {
                 let rect = paragraph.boundingRegion.boundingBox.cgRect
-                // A paragraph inside a title, table or list repeats its text.
-                let center = CGPoint(x: rect.midX, y: rect.midY)
-                if occupied.contains(where: { $0.contains(center) }) { continue }
+                // Vision can group a title and the following Chinese body line in one paragraph.
+                // The paragraph's center then belongs to neither line. Check each line instead.
+                if occupied.contains(where: { $0.intersects(rect) }), !paragraph.lines.isEmpty {
+                    for line in paragraph.lines {
+                        let bounds = line.boundingBox.cgRect
+                        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+                        if occupied.contains(where: { $0.contains(center) }) { continue }
+                        guard let text = line.topCandidates(1).first?.string else { continue }
+                        place(.paragraph(text: text), at: bounds, occupying: false)
+                    }
+                    continue
+                }
                 let text = paragraph.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty { place(.paragraph(text: text), at: rect, occupying: false) }
             }
@@ -195,6 +214,7 @@ public enum VisionRecognizer {
     private static func readLines(_ image: CGImage) async throws -> OcrInput {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
+        request.recognitionLanguages = languages(supported: request.supportedRecognitionLanguages)
         request.automaticallyDetectsLanguage = true
         let observations = try await request.perform(on: image)
         return .lines(lines: observations.compactMap { line(of: $0, in: image) })

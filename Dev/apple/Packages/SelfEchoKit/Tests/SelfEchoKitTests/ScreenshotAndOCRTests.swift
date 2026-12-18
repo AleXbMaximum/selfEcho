@@ -131,6 +131,19 @@ struct ScreenshotAndOCRTests {
         #expect(jpgCompact.data.count <= jpgHigh.data.count)
     }
 
+    @Test("Chinese precedes English only where Vision supports it")
+    func ocrLanguages() {
+        let cases = [
+            (["en-US", "zh-Hant", "zh-Hans"], ["zh-Hans", "zh-Hant", "en-US"]),
+            (["en-US", "zh-Hant"], ["zh-Hant", "en-US"]),
+            (["en-US"], ["en-US"]),
+        ]
+        for (supported, expected) in cases {
+            let languages = VisionRecognizer.languages(supported: supported.map(Locale.Language.init(identifier:)))
+            #expect(languages == expected.map(Locale.Language.init(identifier:)))
+        }
+    }
+
     @Test("Large images are read for text at about 8 megapixels, never smaller")
     func ocrReadingSize() {
         let cases: [(name: String, width: Int, height: Int, read: (Int, Int))] = [

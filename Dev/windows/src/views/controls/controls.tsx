@@ -100,17 +100,19 @@ export interface Choice {
 export function Select({
   value,
   choices,
+  disabled,
   label,
   onChange,
 }: {
   value: string;
   choices: readonly Choice[];
+  disabled?: boolean;
   label: string;
   onChange: (value: string) => void;
 }) {
   return (
     <span className="select">
-      <select className="field" value={value} aria-label={label} onChange={(e) => onChange(e.target.value)}>
+      <select className="field" disabled={disabled} value={value} aria-label={label} onChange={(e) => onChange(e.target.value)}>
         {choices.map((choice) => (
           <option key={choice.value} value={choice.value}>
             {choice.label}
@@ -143,11 +145,13 @@ export function Dialog({
   label,
   className,
   onClose,
+  onKeyDown,
   children,
 }: {
   label: string;
   className?: string;
   onClose: () => void;
+  onKeyDown?: (event: KeyboardEvent<HTMLDialogElement>) => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -171,6 +175,7 @@ export function Dialog({
       ref={ref}
       className={className ? `dialog ${className}` : "dialog"}
       aria-label={label}
+      onKeyDown={onKeyDown}
       onCancel={(e) => {
         e.preventDefault();
         close.current();
@@ -368,6 +373,6 @@ export function Menu({
         </div>
       ))}
     </div>,
-    document.body,
+    document.querySelector("dialog[open]") ?? document.body,
   );
 }

@@ -17,6 +17,8 @@ public struct CardHandlers: Sendable {
     /// Shows an image large, or plays a video.
     public var open: @MainActor @Sendable (Message) -> Void
     public var copy: @MainActor @Sendable (String) -> Void
+    public var saveAs: @MainActor @Sendable (String) -> Void
+    public var copyAttachment: @MainActor @Sendable (AttachmentCopy) -> Void
     /// Sends messages again, by id and oldest first, to a conversation, and tells how it went.
     public var forward: @MainActor @Sendable ([String], Conversation) -> Void
     /// Opens the text and Markdown inspector for an image message.
@@ -28,6 +30,8 @@ public struct CardHandlers: Sendable {
         reveal: @escaping @MainActor @Sendable (String) -> Void,
         open: @escaping @MainActor @Sendable (Message) -> Void,
         copy: @escaping @MainActor @Sendable (String) -> Void,
+        saveAs: @escaping @MainActor @Sendable (String) -> Void,
+        copyAttachment: @escaping @MainActor @Sendable (AttachmentCopy) -> Void,
         forward: @escaping @MainActor @Sendable ([String], Conversation) -> Void,
         inspectOcr: @escaping @MainActor @Sendable (Message) -> Void,
         recognizeText: @escaping @MainActor @Sendable (Message) -> Void
@@ -35,13 +39,16 @@ public struct CardHandlers: Sendable {
         self.reveal = reveal
         self.open = open
         self.copy = copy
+        self.saveAs = saveAs
+        self.copyAttachment = copyAttachment
         self.forward = forward
         self.inspectOcr = inspectOcr
         self.recognizeText = recognizeText
     }
 
     public static let none = CardHandlers(
-        reveal: { _ in }, open: { _ in }, copy: { _ in }, forward: { _, _ in }, inspectOcr: { _ in },
+        reveal: { _ in }, open: { _ in }, copy: { _ in }, saveAs: { _ in }, copyAttachment: { _ in },
+        forward: { _, _ in }, inspectOcr: { _ in },
         recognizeText: { _ in }
     )
 }

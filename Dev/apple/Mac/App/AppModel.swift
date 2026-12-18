@@ -10,6 +10,7 @@ import SystemConfiguration
 @Observable
 final class MainNavigation {
     var search = ""
+    var drafts = ConversationDrafts()
     /// Bumped to put the cursor in the message field.
     var composerFocus = 0
     /// Bumped to put the cursor in the search field.
@@ -41,8 +42,6 @@ final class AppModel {
     var shortcutsError: String?
     var screenshotSettings = ScreenshotSettings()
     var screenshotSettingsError: String?
-    /// The image messages whose text is being found.
-    var recognizing: Set<String> = []
     /// Called once the store exists, before it reads anything or applies an event.
     @ObservationIgnored var onReady: ((SelfEchoStore) -> Void)?
 

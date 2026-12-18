@@ -9,6 +9,10 @@ struct SearchResultsView: View {
     @State private var results: [Message] = []
     @State private var searched = false
     @State private var error: String?
+    private struct Query: Equatable {
+        let words: String
+        let revision: UInt64
+    }
 
     var body: some View {
         ScrollView {
@@ -33,14 +37,18 @@ struct SearchResultsView: View {
         .onReceive(store.expirations) { ids in
             results.removeAll { ids.contains($0.id) }
         }
-        .task(id: words) {
+        .task(id: Query(words: words, revision: store.searchRevision)) {
             // Waits for a pause in typing before asking the core.
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
             do {
-                results = try await store.search(words)
+                let matches = try await store.search(words)
+                guard !Task.isCancelled else { return }
+                results = matches
                 error = nil
             } catch {
+                guard !Task.isCancelled else { return }
+                results = []
                 self.error = userMessage(for: error)
             }
             searched = true

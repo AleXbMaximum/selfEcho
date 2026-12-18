@@ -87,7 +87,7 @@ export function ScreenshotSection() {
           )}
           <Row
             title="Recognize text in screenshots automatically"
-            description="Runs offline with Windows OCR and syncs Markdown to every device."
+            description="Windows OCR runs offline. Text syncs with the image."
           >
             <Switch
               label="Recognize text in screenshots automatically"
@@ -102,8 +102,22 @@ export function ScreenshotSection() {
               onChange={(autoOcrPastedImages) => update({ autoOcrPastedImages })}
             />
           </Row>
+          <Row title="Recognize text in received images"
+            description="When an original arrives without text, read it offline and sync the text with the image. For older images, right-click and choose Recognize text.">
+            <Switch
+              label="Recognize text in received images"
+              checked={shot.autoOcrReceivedImages === true}
+              onChange={(autoOcrReceivedImages) => update({ autoOcrReceivedImages })}
+            />
+          </Row>
           {windows && (
-            <Row title="Windows OCR language" description="Uses installed Windows language packs offline." error={languageRead.error}>
+            <Row
+              title="Windows OCR language"
+              description={languages && !languages.some((lang) => /^zh(-|$)/i.test(lang.tag))
+                ? "For Chinese, install a Chinese OCR language pack in Windows Settings → Time & language → Language & region."
+                : "Automatic checks for Chinese on English systems when a Chinese OCR pack is installed. All recognition runs offline."}
+              error={languageRead.error}
+            >
               {languages === null ? (
                 languageRead.error === null && <Spinner />
               ) : (
@@ -111,7 +125,9 @@ export function ScreenshotSection() {
                   label="Windows OCR language"
                   value={shot.ocrLanguage ?? "auto"}
                   choices={[
-                    { value: "auto", label: "Automatic (User profile)" },
+                    { value: "auto", label: "Automatic" },
+                    ...(shot.ocrLanguage && !languages.some((lang) => lang.tag === shot.ocrLanguage)
+                      ? [{ value: shot.ocrLanguage, label: shot.ocrLanguage + " (not installed)" }] : []),
                     ...languages.map((lang) => ({ value: lang.tag, label: lang.name })),
                   ]}
                   onChange={(v) => update({ ocrLanguage: v === "auto" ? null : v })}

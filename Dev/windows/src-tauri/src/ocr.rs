@@ -1,14 +1,10 @@
 //! Offline text recognition on Windows with WinRT `Windows.Media.Ocr`. Its positioned lines go to
 //! the core, which lays them out as plain text and GitHub-Flavored Markdown.
 
-use image::{DynamicImage, ImageDecoder, RgbaImage};
+use image::RgbaImage;
 use selfecho_core::api::{OcrDocument, SelfEcho};
 use serde::Serialize;
 use std::path::Path;
-
-/// The image crate's own default allocation limit, checked from the file's header so the user
-/// hears why before any pixel is decoded.
-const MAX_DECODED_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -51,7 +47,7 @@ fn all<T>(
 }
 
 /// The size that fits within `largest` on both sides, or `None` when the image already does.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, test))]
 fn fitted_size(width: u32, height: u32, largest: u32) -> Option<(u32, u32)> {
     let longest = width.max(height);
     if longest <= largest {
@@ -59,6 +55,20 @@ fn fitted_size(width: u32, height: u32, largest: u32) -> Option<(u32, u32)> {
     }
     let fit = |side: u32| (u64::from(side) * u64::from(largest) / u64::from(longest)).max(1) as u32;
     Some((fit(width), fit(height)))
+}
+
+#[cfg(any(windows, test))]
+fn chinese_language(installed: &[OcrLanguage]) -> Option<&str> {
+    installed
+        .iter()
+        .map(|lang| lang.tag.as_str())
+        .filter(|tag| tag.split('-').next().is_some_and(|code| code.eq_ignore_ascii_case("zh")))
+        .min_by_key(|tag| !tag.split('-').any(|part| part.eq_ignore_ascii_case("Hans")))
+}
+
+#[cfg(any(windows, test))]
+fn contains_han(text: &str) -> bool {
+    text.chars().any(|c| matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF))
 }
 
 /// `None` when the image has no text.
@@ -93,17 +103,19 @@ pub fn recognize(
     };
     let (width, height) = (image.width() as i32, image.height() as i32);
 
-    let engine = match language_tag.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(tag) => {
-            let lang = Language::CreateLanguage(&HSTRING::from(tag))
-                .map_err(|e| format!("The OCR language '{tag}' is invalid: {e}"))?;
-            OcrEngine::TryCreateFromLanguage(&lang).map_err(|_| {
-                format!(
-                    "Windows OCR for '{tag}' is not installed. Add that language in Windows \
-                     Settings → Time & language → Language & region."
-                )
-            })?
-        }
+    let for_language = |tag: &str| {
+        let lang = Language::CreateLanguage(&HSTRING::from(tag))
+            .map_err(|e| format!("The OCR language '{tag}' is invalid: {e}"))?;
+        OcrEngine::TryCreateFromLanguage(&lang).map_err(|_| {
+            format!(
+                "Windows OCR for '{tag}' is not installed. Add that language in Windows \
+                 Settings → Time & language → Language & region."
+            )
+        })
+    };
+    let language_tag = language_tag.map(str::trim).filter(|s| !s.is_empty());
+    let engine = match language_tag {
+        Some(tag) => for_language(tag)?,
         None => OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| {
             "No Windows OCR language pack is installed. Add a language in Windows Settings → \
              Time & language → Language & region."
@@ -129,13 +141,35 @@ pub fn recognize(
             })
             .map_err(|e| format!("Could not create OCR bitmap: {e}"))?;
 
-    let found = engine
-        .RecognizeAsync(&bitmap)
-        .map_err(|e| format!("Could not start Windows OCR: {e}"))?
-        .join()
-        .map_err(|e| format!("Windows OCR failed: {e}"))?;
-
     let failed = |e: windows::core::Error| format!("Could not read what Windows OCR found: {e}");
+    let read = |engine: &OcrEngine| {
+        engine
+            .RecognizeAsync(&bitmap)
+            .map_err(|e| format!("Could not start Windows OCR: {e}"))?
+            .join()
+            .map_err(|e| format!("Windows OCR failed: {e}"))
+    };
+    // Windows chooses one profile language without looking at the image. An English result
+    // can contain convincing English even when it missed all the Chinese on the same line.
+    let mut chinese = None;
+    if language_tag.is_none() {
+        let profile = engine
+            .RecognizerLanguage()
+            .and_then(|lang| lang.LanguageTag())
+            .map_err(|e| format!("Could not read the Windows OCR language: {e}"))?;
+        if profile.to_string().split('-').next() == Some("en") {
+            if let Some(tag) = chinese_language(&available_languages()?) {
+                let result = read(&for_language(tag)?)?;
+                if contains_han(&result.Text().map_err(failed)?.to_string()) {
+                    chinese = Some(result);
+                }
+            }
+        }
+    }
+    let found = match chinese {
+        Some(result) => result,
+        None => read(&engine)?,
+    };
     let raw_lines = found.Lines().map_err(failed)?;
     let mut lines = Vec::new();
     for raw_line in all(raw_lines.Size(), |i| raw_lines.GetAt(i)).map_err(failed)? {
@@ -184,24 +218,40 @@ pub fn recognize_file(
     path: &Path,
     language_tag: Option<&str>,
 ) -> Result<Option<OcrDocument>, String> {
-    let reader = image::ImageReader::open(path)
-        .map_err(|e| format!("Could not open image for OCR: {e}"))?
-        .with_guessed_format()
-        .map_err(|e| format!("Could not read image format: {e}"))?;
-    let mut decoder = reader.into_decoder().map_err(|e| format!("Could not decode image: {e}"))?;
-    if decoder.total_bytes() > MAX_DECODED_BYTES {
-        let (width, height) = decoder.dimensions();
-        return Err(format!(
-            "The image is too large to read text from ({width} × {height} pixels)."
-        ));
+    recognize(&crate::media::read_image(path)?, language_tag)
+}
+
+/// Re-read the card after OCR since the sender can supply its text or recall it meanwhile.
+pub fn read_queued(core: &SelfEcho, id: &str) -> Result<(), String> {
+    use selfecho_core::api::{Content, Here, SelfEchoError};
+    let unread = || -> Result<Option<String>, String> {
+        let message = match core.message(id.to_owned()) {
+            Ok(message) => message,
+            Err(SelfEchoError::NotFound(_)) => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        let settings = crate::screenshot::current_settings();
+        let enabled = if message.is_mine {
+            settings.auto_ocr_pasted_images
+        } else {
+            settings.auto_ocr_received_images
+        };
+        if !enabled {
+            return Ok(None);
+        }
+        let Content::File { file } = message.content else { return Ok(None) };
+        let (Here::Yes { path }, Some(image)) = (file.here, file.image) else { return Ok(None) };
+        Ok((image.text.is_none() && image.markdown.is_none()).then_some(path))
+    };
+    let Some(path) = unread()? else { return Ok(()) };
+    let language = crate::screenshot::current_settings().ocr_language;
+    let Some(document) = recognize_file(Path::new(&path), language.as_deref())? else {
+        return Ok(());
+    };
+    if unread()?.as_ref() == Some(&path) {
+        save(core, id.to_owned(), document)?;
     }
-    let orientation = decoder
-        .orientation()
-        .map_err(|e| format!("Could not read which way the image is turned: {e}"))?;
-    let mut image = DynamicImage::from_decoder(decoder)
-        .map_err(|e| format!("Could not decode image pixels: {e}"))?;
-    image.apply_orientation(orientation);
-    recognize(&image.into_rgba8(), language_tag)
+    Ok(())
 }
 
 /// Saves recognized text to an image message, which syncs it to the group.
@@ -212,6 +262,7 @@ pub fn save(core: &SelfEcho, message: String, document: OcrDocument) -> Result<(
 
 /// Reads the text of an image message's picture and saves it; a picture without text saves
 /// nothing.
+#[cfg(windows)]
 pub fn add_text(
     core: &SelfEcho,
     message: String,
@@ -227,6 +278,26 @@ pub fn add_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chinese_ocr_uses_only_installed_languages_and_looks_for_han() {
+        for (tags, expected) in [
+            (vec!["en-US", "ja-JP"], None),
+            (vec!["zh-Hant-TW"], Some("zh-Hant-TW")),
+            (vec!["zh-Hant-TW", "zh-Hans-CN"], Some("zh-Hans-CN")),
+        ] {
+            let installed: Vec<_> = tags
+                .into_iter()
+                .map(|tag| OcrLanguage { tag: tag.into(), name: tag.into() })
+                .collect();
+            assert_eq!(chinese_language(&installed), expected);
+        }
+        for (text, expected) in
+            [("Room 302", false), ("10：30 AM", false), ("Meeting 会议", true), ("檔案", true)]
+        {
+            assert_eq!(contains_han(text), expected);
+        }
+    }
 
     #[test]
     fn large_images_shrink_to_what_windows_ocr_reads() {

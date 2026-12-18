@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { FileCard, Message } from "../../bindings";
+import { recipientName } from "../../model/conversation";
 import { type Ocr, ocrOf } from "../../model/format";
 import { InlineError } from "../controls/controls";
 import { OcrCopyButtons } from "../messages/fileParts";
@@ -18,22 +19,13 @@ export function OcrPanel({ message, file }: { message: Message; file: FileCard }
   const store = useStore();
   const tries = useAttempt();
   const [asked, setAsked] = useState<Mode>("markdown");
-  const [recognizing, setRecognizing] = useState(false);
+  const recognizing = store.recognizing.has(message.id);
   const ocr = ocrOf(file);
   const mode = shownMode(asked, ocr);
   const shown = mode === "markdown" ? ocr.markdown : ocr.text;
   const hasOcr = ocr.summary !== "";
 
-  const recognize = () => {
-    setRecognizing(true);
-    tries.attempt(async () => {
-      try {
-        await store.host.commands.recognizeImage(message.id);
-      } finally {
-        setRecognizing(false);
-      }
-    });
-  };
+  const recognize = () => void store.recognize(message.id);
 
   const sendAsText = () =>
     tries.attempt(async () => {
@@ -67,7 +59,7 @@ export function OcrPanel({ message, file }: { message: Message; file: FileCard }
           <div className="viewer-ocr-actions">
             <OcrCopyButtons ocr={ocr} onError={tries.fail} />
             <button type="button" className="button small" onClick={sendAsText}>
-              Send as text
+              Send as text to {recipientName(store.conversation, store.devices)}
             </button>
           </div>
         </>
@@ -79,7 +71,7 @@ export function OcrPanel({ message, file }: { message: Message; file: FileCard }
           {recognizing ? "Recognizing…" : hasOcr ? "Recognize again" : "Recognize text"}
         </button>
       )}
-      <InlineError text={tries.error} />
+      <InlineError text={store.ocrErrors.get(message.id) ?? tries.error} />
     </section>
   );
 }

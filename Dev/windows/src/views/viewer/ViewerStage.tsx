@@ -62,7 +62,7 @@ function VideoStage({ message, file, tries }: { message: Message; file: FileCard
       <div className="stage-note" role="alert">
         <Icon name="video" size={32} />
         <p>This video can't play here.</p>
-        <button type="button" className="button accent" onClick={() => tries.attempt(() => store.openFile(here.path))}>
+        <button type="button" className="button accent" onClick={() => tries.attempt(() => store.openFile(message.id))}>
           <Icon name="open" />
           Open
         </button>

@@ -69,11 +69,12 @@ public struct ScreenshotSettings: Codable, Equatable, Sendable {
     public private(set) var jpegQuality: UInt8?
     public var autoOcrScreenshots: Bool = true
     public var autoOcrPastedImages: Bool = true
+    public var autoOcrReceivedImages: Bool = true
 
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case scale, preset, jpegQuality, autoOcrScreenshots, autoOcrPastedImages
+        case scale, preset, jpegQuality, autoOcrScreenshots, autoOcrPastedImages, autoOcrReceivedImages
     }
 
     /// A field missing from what an older version saved keeps its default, so adding a setting
@@ -95,6 +96,8 @@ public struct ScreenshotSettings: Codable, Equatable, Sendable {
             ?? autoOcrScreenshots
         autoOcrPastedImages = try container.decodeIfPresent(Bool.self, forKey: .autoOcrPastedImages)
             ?? autoOcrPastedImages
+        autoOcrReceivedImages = try container.decodeIfPresent(Bool.self, forKey: .autoOcrReceivedImages)
+            ?? autoOcrReceivedImages
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -104,6 +107,7 @@ public struct ScreenshotSettings: Codable, Equatable, Sendable {
         try container.encode(customQuality, forKey: .jpegQuality)
         try container.encode(autoOcrScreenshots, forKey: .autoOcrScreenshots)
         try container.encode(autoOcrPastedImages, forKey: .autoOcrPastedImages)
+        try container.encode(autoOcrReceivedImages, forKey: .autoOcrReceivedImages)
     }
 
     public var isLossless: Bool {

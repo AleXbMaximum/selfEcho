@@ -379,7 +379,9 @@ fn expiry_spares_kept_messages_and_all_state() {
     store.apply(&lone(7, 3, &Body::ImageText { target: doomed.id, text: "rival".into() })).unwrap();
 
     let before = store.have().unwrap();
+    assert_eq!(store.expiring_count(ME, Stamp(10)).unwrap(), 1);
     let gone = store.expire_messages(ME, Stamp(10)).unwrap();
+    assert_eq!(store.expiring_count(ME, Stamp(10)).unwrap(), 0);
     assert_eq!(gone, [doomed.id]);
     assert_eq!(store.have().unwrap(), before);
 
@@ -655,6 +657,7 @@ fn a_direct_message_is_kept_by_everyone_and_shown_to_two() {
     let relayed = store.batch_after(a, 0, 1 << 20).unwrap().unwrap();
     let kinds: Vec<_> = relayed.entries.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(kinds, ["text", "direct-text", "direct-file"], "everything is passed on");
+    assert_eq!(store.expiring_count(c, Stamp(10)).unwrap(), 2);
     let expired = store.expire_messages(c, Stamp(10)).unwrap();
     assert_eq!(expired, [eid(1, 1), eid(1, 3)], "only what it showed is reported");
     assert!(store.page(a, Conversation::All, Filter::All, None, 10).unwrap().is_empty());

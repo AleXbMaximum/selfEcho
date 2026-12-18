@@ -29,7 +29,7 @@ export function dotClass(device: Device) {
 }
 
 function EntryLabel({ device, target = false }: { device: Device | null; target?: boolean }) {
-  const status = target ? "Drop to send here" : device ? deviceStatus(device) : null;
+  const status = target ? (device ? "Drop to send · " + device.id.slice(0, 8) : "Drop to send to everyone") : device ? deviceStatus(device) : null;
   return (
     <>
       <span className="entry-icon">
@@ -52,6 +52,7 @@ function EntryLabel({ device, target = false }: { device: Device | null; target?
 function Entry({ conversation, device, position }: { conversation: Conversation; device: Device | null; position: number }) {
   const store = useStore();
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const tries = useAttempt();
   const [removing, setRemoving] = useState(false);
   const open = store.page === "chat" && store.search.trim() === "" && sameConversation(store.conversation, conversation);
   const dragging = store.dragging !== null;
@@ -96,10 +97,17 @@ function Entry({ conversation, device, position }: { conversation: Conversation;
         <Menu
           at={menuAt}
           label={device.name}
-          sections={[{ items: [{ label: "Remove device…", danger: true, run: () => setRemoving(true) }] }]}
+          sections={[
+            { items: [
+              ...(device.ip ? [{ label: device.online ? "Copy IP address" : "Copy last IP address", run: () => tries.attempt(() => store.copy(device.ip!)) }] : []),
+              { label: "Copy device ID", run: () => tries.attempt(() => store.copy(device.id)) },
+            ] },
+            { items: [{ label: "Remove device…", danger: true, run: () => setRemoving(true) }] },
+          ]}
           onClose={() => setMenuAt(null)}
         />
       )}
+      <InlineError text={tries.error} />
       {device && removing && <RemoveDeviceDialog device={device} onClose={() => setRemoving(false)} />}
     </li>
   );

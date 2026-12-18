@@ -33,8 +33,14 @@ pub struct ScreenshotSettings {
     pub jpeg_quality: u8,
     pub auto_ocr_screenshots: bool,
     pub auto_ocr_pasted_images: bool,
+    #[serde(default = "received_default")]
+    pub auto_ocr_received_images: bool,
     /// Windows OCR BCP-47 language tag, or `None` for the user's Windows profile languages.
     pub ocr_language: Option<String>,
+}
+
+fn received_default() -> bool {
+    true
 }
 
 impl Default for ScreenshotSettings {
@@ -49,6 +55,7 @@ impl Default for ScreenshotSettings {
             },
             auto_ocr_screenshots: true,
             auto_ocr_pasted_images: true,
+            auto_ocr_received_images: received_default(),
             ocr_language: None,
         }
     }

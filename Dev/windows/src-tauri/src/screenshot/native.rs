@@ -31,19 +31,20 @@ use windows_sys::{
             Gdi::{
                 BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
                 CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW,
-                Ellipse, EndPaint, FillRect, GetDC, GetStockObject, InvalidateRect,
-                MonitorFromPoint, Rectangle, ReleaseDC, RoundRect, SelectObject, SetBkMode,
-                SetTextColor, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
-                DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-                DT_WORDBREAK, HDC, MONITOR_DEFAULTTONEAREST, NULL_BRUSH, PS_SOLID, SRCCOPY,
-                TRANSPARENT,
+                Ellipse, EndPaint, FillRect, GetDC, GetStockObject, IntersectClipRect,
+                InvalidateRect, MonitorFromPoint, Rectangle, ReleaseDC, RestoreDC, RoundRect,
+                SaveDC, SelectObject, SetBkMode, SetTextColor, StretchDIBits, BITMAPINFO,
+                BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER,
+                DT_EDITCONTROL, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HDC,
+                MONITOR_DEFAULTTONEAREST, NULL_BRUSH, PS_SOLID, SRCCOPY, TRANSPARENT,
             },
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{
-                GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+                GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE,
+                VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP,
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
@@ -54,8 +55,8 @@ use windows_sys::{
                 MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
                 SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD,
                 TPM_TOPALIGN, WM_APP, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WNDCLASSW,
-                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR,
+                WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -235,6 +236,9 @@ struct OverlaySession {
     panels: Vec<RECT>,
     ocr_open: bool,
     ocr_markdown_mode: bool,
+    ocr_offset: i32,
+    ocr_max: i32,
+    ocr_page: i32,
     ocr: Ocr,
     ocr_jobs: u64,
     ocr_sender: mpsc::Sender<OcrAnswer>,
@@ -466,6 +470,9 @@ fn open_overlay(
             panels: Vec::new(),
             ocr_open: false,
             ocr_markdown_mode: true,
+            ocr_offset: 0,
+            ocr_max: 0,
+            ocr_page: 0,
             ocr: Ocr::Idle,
             ocr_jobs: 0,
             ocr_sender,
@@ -545,6 +552,7 @@ impl OverlaySession {
         }
         self.selection = next;
         self.ocr = Ocr::Idle;
+        self.ocr_offset = 0;
         self.ocr_open = false;
     }
 
@@ -636,8 +644,10 @@ impl OverlaySession {
         let scale = self.settings.scale;
         let app = self.app.clone();
         tauri::async_runtime::spawn(async move {
-            let copied =
-                crate::background(move || copy_pixels(scaled(rgba, dpi_scale, scale))).await;
+            let copied = crate::background(move || {
+                crate::files::copy_pixels(scaled(rgba, dpi_scale, scale))
+            })
+            .await;
             match copied {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) | Err(error) => resident::problem(&app, error),
@@ -787,6 +797,7 @@ impl OverlaySession {
             ToolbarHit::Cancel => After::Close,
             ToolbarHit::OcrToggleMode => {
                 self.ocr_markdown_mode = !self.ocr_markdown_mode;
+                self.ocr_offset = 0;
                 self.invalidate();
                 After::Nothing
             }
@@ -807,7 +818,26 @@ impl OverlaySession {
         }
     }
 
+    fn scroll_ocr(&mut self, delta: i32) -> After {
+        if self.ocr_open {
+            self.ocr_offset = self.ocr_offset.saturating_add(delta).clamp(0, self.ocr_max);
+            self.invalidate();
+        }
+        After::Nothing
+    }
+
     fn key(&mut self, vk: u16) -> After {
+        if self.ocr_open {
+            match vk {
+                VK_UP => return self.scroll_ocr(-self.ocr_page / 5),
+                VK_DOWN => return self.scroll_ocr(self.ocr_page / 5),
+                VK_PRIOR => return self.scroll_ocr(-self.ocr_page * 4 / 5),
+                VK_NEXT => return self.scroll_ocr(self.ocr_page * 4 / 5),
+                VK_HOME => return self.scroll_ocr(-self.ocr_max),
+                VK_END => return self.scroll_ocr(self.ocr_max),
+                _ => {}
+            }
+        }
         if vk == VK_ESCAPE {
             if !self.ocr_open {
                 return After::Close;
@@ -1030,7 +1060,7 @@ impl OverlaySession {
         };
 
         let (bar_w, bar_h, margin, room) =
-            (px(408, scale), px(38, scale), px(10, scale), px(12, scale));
+            (px(436, scale), px(38, scale), px(10, scale), px(12, scale));
         let bx = (r.right - bar_w).clamp(margin, (self.desktop.width - bar_w - margin).max(margin));
         let by = if r.bottom + bar_h + room <= self.desktop.height {
             r.bottom + margin
@@ -1048,7 +1078,7 @@ impl OverlaySession {
             (ToolbarHit::Quality, 6, 118, BUTTON, WHITE, quality_label.as_str()),
             (ToolbarHit::Ocr, 6, 78, BUTTON, WHITE, "OCR / MD"),
             (ToolbarHit::Copy, 6, 56, BUTTON, WHITE, "Copy"),
-            (ToolbarHit::Send, 6, 66, ACCENT, WHITE, "Send"),
+            (ToolbarHit::Send, 6, 94, ACCENT, WHITE, "Send to all"),
             (ToolbarHit::SendMenu, 2, 26, 0x00A0_5200, WHITE, "▾"),
             (ToolbarHit::Cancel, 6, 28, BUTTON, 0x00CC_CCCC, "✕"),
         ];
@@ -1102,7 +1132,6 @@ impl OverlaySession {
             bottom: top + p(34),
         };
         let title_flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE;
-        draw_text(hdc, title, "Recognized text (Windows OCR)", 0x00EE_EEEE, p(14), title_flags);
 
         let body = RECT {
             left: left + p(12),
@@ -1127,7 +1156,37 @@ impl OverlaySession {
             right: body.right - p(8),
             bottom: body.bottom - p(6),
         };
-        draw_text(hdc, text_pad, body_text, 0x00E8_E8E8, p(13), DT_LEFT | DT_WORDBREAK);
+        let flags = DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL;
+        let height = draw_text(hdc, text_pad, body_text, WHITE, p(13), flags | DT_CALCRECT);
+        self.ocr_page = text_pad.bottom - text_pad.top;
+        self.ocr_max = (height - self.ocr_page).max(0);
+        self.ocr_offset = self.ocr_offset.min(self.ocr_max);
+        let caption =
+            if self.ocr_max == 0 { "Recognized text" } else { "Scroll or use PgUp / PgDn" };
+        draw_text(hdc, title, caption, 0x00EE_EEEE, p(14), title_flags);
+        let saved = SaveDC(hdc);
+        if saved != 0 {
+            IntersectClipRect(hdc, text_pad.left, text_pad.top, text_pad.right, text_pad.bottom);
+            let top = text_pad.top - self.ocr_offset;
+            let rect = RECT { top, bottom: top + height.max(self.ocr_page), ..text_pad };
+            draw_text(hdc, rect, body_text, 0x00E8_E8E8, p(13), flags);
+            RestoreDC(hdc, saved);
+        }
+        if self.ocr_max > 0 {
+            let thumb = ((self.ocr_page as i64).pow(2) / i64::from(height)) as i32;
+            let travel = self.ocr_page - thumb.max(p(12));
+            let y = text_pad.top
+                + (i64::from(travel) * i64::from(self.ocr_offset) / i64::from(self.ocr_max)) as i32;
+            let bar = RECT {
+                left: body.right - p(5),
+                right: body.right - p(2),
+                top: y,
+                bottom: y + self.ocr_page - travel,
+            };
+            let brush = CreateSolidBrush(0x00CC_CCCC);
+            FillRect(hdc, &bar, brush);
+            DeleteObject(brush);
+        }
 
         if matches!(self.ocr, Ocr::Read(_)) {
             let (y1, y2) = (top + ph - p(38), top + ph - p(10));
@@ -1136,7 +1195,16 @@ impl OverlaySession {
             let b3 = RECT { left: left + p(232), top: y1, right: left + pw - p(12), bottom: y2 };
             draw_rounded_pill(hdc, b1, ACCENT, ACCENT, "Copy Markdown", WHITE, 13, scale);
             draw_rounded_pill(hdc, b2, BUTTON, 0x004C_4C4C, "Copy text", WHITE, 13, scale);
-            draw_rounded_pill(hdc, b3, BUTTON, 0x004C_4C4C, "Send text", 0x00FF_D080, 13, scale);
+            draw_rounded_pill(
+                hdc,
+                b3,
+                BUTTON,
+                0x004C_4C4C,
+                "Send text to all",
+                0x00FF_D080,
+                13,
+                scale,
+            );
             self.buttons.push(ToolbarButton { hit: ToolbarHit::OcrCopyMd, rect: b1 });
             self.buttons.push(ToolbarButton { hit: ToolbarHit::OcrCopyText, rect: b2 });
             self.buttons.push(ToolbarButton { hit: ToolbarHit::OcrSendText, rect: b3 });
@@ -1169,18 +1237,6 @@ fn send_screenshot(
         None => Ok(()),
     };
     added.map_err(|error| format!("The screenshot was sent without its text. {error}"))
-}
-
-fn copy_pixels(rgba: RgbaImage) -> Result<(), String> {
-    let mut clipboard =
-        arboard::Clipboard::new().map_err(|e| format!("Could not open clipboard: {e}"))?;
-    clipboard
-        .set_image(arboard::ImageData {
-            width: rgba.width() as usize,
-            height: rgba.height() as usize,
-            bytes: std::borrow::Cow::Owned(rgba.into_raw()),
-        })
-        .map_err(|e| format!("Could not copy screenshot: {e}"))
 }
 
 /// A length given at 100% scaling, on a display at `scale`.
@@ -1243,15 +1299,23 @@ unsafe fn draw_rounded_pill(
     }
 }
 
-unsafe fn draw_text(hdc: HDC, mut r: RECT, text: &str, fg_bgr: u32, font_px: i32, flags: u32) {
+unsafe fn draw_text(
+    hdc: HDC,
+    mut r: RECT,
+    text: &str,
+    fg_bgr: u32,
+    font_px: i32,
+    flags: u32,
+) -> i32 {
     let font = CreateFontW(-font_px, 0, 0, 0, 500, 0, 0, 0, 0, 0, 0, 0, 0, w!("Segoe UI"));
     let old_f = SelectObject(hdc, font);
     SetBkMode(hdc, TRANSPARENT as i32);
     SetTextColor(hdc, fg_bgr);
     let wide_text = wide(text);
-    DrawTextW(hdc, wide_text.as_ptr(), -1, &mut r, flags | DT_NOPREFIX);
+    let height = DrawTextW(hdc, wide_text.as_ptr(), -1, &mut r, flags | DT_NOPREFIX);
     SelectObject(hdc, old_f);
     DeleteObject(font);
+    height
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -1342,6 +1406,10 @@ unsafe extern "system" fn wnd_proc(
             session.take_ocr_answers();
             After::Nothing
         }),
+        WM_MOUSEWHEEL => with_session(|session| {
+            let delta = (wparam >> 16) as i16 as i32;
+            session.scroll_ocr(-delta * session.ocr_page / 360)
+        }),
         WM_KEYDOWN => with_session(|session| session.key(wparam as u16)),
         WM_MOUSEMOVE => with_session(|session| {
             session.pointer_moved(lparam_point(lparam));
@@ -1365,4 +1433,24 @@ unsafe extern "system" fn wnd_proc(
     };
     finish(hwnd, after);
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ocr_overflow_is_measured_past_the_panel_at_each_scale() {
+        let hdc = unsafe { CreateCompatibleDC(null_mut()) };
+        assert!(!hdc.is_null());
+        let flags = DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_CALCRECT;
+        for scale in [1.0, 1.5, 2.0] {
+            let p = |v| px(v, scale);
+            let panel = RECT { left: 0, top: 0, right: p(320), bottom: p(118) };
+            let height = |text| unsafe { draw_text(hdc, panel, text, WHITE, p(13), flags) };
+            assert!((1..panel.bottom).contains(&height("One line")));
+            assert!(height(&"A wrapped paragraph with many words. ".repeat(100)) > panel.bottom);
+        }
+        unsafe { DeleteDC(hdc) };
+    }
 }

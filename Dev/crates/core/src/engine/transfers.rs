@@ -363,6 +363,8 @@ impl Engine {
             self.remove_recalled_copy(want.hash)?;
         }
         self.clean_soon();
+        let messages = self.store.messages_with(self.me, want.hash).map_err(failed)?;
+        self.offer_image_text(&self.show(messages)?);
         Ok(())
     }
 

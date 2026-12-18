@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { conversationTitle } from "../../model/conversation";
+import { conversationKey, conversationTitle } from "../../model/conversation";
 import { counted, day, emptyTimeline, platformName } from "../../model/format";
 import { sections } from "../../model/grouping";
-import { EmptyState, InfoBar, Menu, Spinner } from "../controls/controls";
+import { CopyButton, EmptyState, InfoBar, Menu, Spinner } from "../controls/controls";
+import { userText } from "../../model/userText";
+import { selectionCopy } from "../messages/copy";
 import { Icon } from "../controls/Icon";
 import { useStore } from "../useStore";
 import { sendToSection } from "../messages/MessageView";
@@ -27,7 +29,7 @@ export function ChatPage() {
       <FirewallBanner />
       {/* A new conversation or filter starts at its newest message, with nothing kept from the last. */}
       <TimelineView key={store.timeline.key} />
-      <Composer />
+      <Composer key={conversationKey(store.conversation)} />
     </div>
   );
 }
@@ -241,12 +243,14 @@ function SelectionBar() {
   const first = store.selection.ids.values().next();
   if (first.done) return null;
   const ids = store.carried(first.value);
+  const copy = selectionCopy(store);
   const sendTo = sendToSection(store, ids);
   return (
     <div className="selection-bar">
       <p className="selection-count" role="status">
         {counted(ids.length, "message", "messages")} selected
       </p>
+      {copy && <CopyButton {...copy} onError={(error) => store.report(userText(error))} />}
       {sendTo && (
         <button
           type="button"

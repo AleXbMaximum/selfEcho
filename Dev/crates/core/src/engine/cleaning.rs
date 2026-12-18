@@ -21,7 +21,18 @@ use std::{
 
 pub const RECOVERABLE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
+fn cutoff(now: u64, days: u32) -> Stamp {
+    Stamp::from_ms(now.saturating_sub(days_ms(days)))
+}
+
 impl Engine {
+    pub fn expiring_count(&self, days: u32) -> Result<u64> {
+        if days == 0 {
+            return Err(SelfEchoError::Invalid("Messages must be kept for at least a day.".into()));
+        }
+        self.store.expiring_count(self.me, cutoff(now_ms(), days)).map_err(failed)
+    }
+
     /// For the first thing that happens on a day.
     pub(super) fn clean_daily(self: &Arc<Self>) {
         let today = now_ms() / days_ms(1);
@@ -271,7 +282,7 @@ impl Engine {
 
     fn expire_messages(&self, now: u64) -> Result<()> {
         let Some(days) = self.message_days()? else { return Ok(()) };
-        let before = Stamp::from_ms(now.saturating_sub(days_ms(days)));
+        let before = cutoff(now, days);
         let expired = self.store.expire_messages(self.me, before).map_err(failed)?;
         if !expired.is_empty() {
             let ids = expired.iter().map(ToString::to_string).collect();

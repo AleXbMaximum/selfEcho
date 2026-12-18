@@ -6,7 +6,6 @@ use image::codecs::png::PngEncoder;
 use image::{DynamicImage, RgbaImage};
 use selfecho_core::api::{FilePreview, Message, SelfEcho};
 use std::path::Path;
-use std::sync::Arc;
 use tauri::AppHandle;
 
 /// `to` is the one device a direct message goes to, `None` for everyone.
@@ -15,6 +14,16 @@ pub fn send_files(
     shared: &Shared,
     paths: Vec<String>,
     to: Option<&str>,
+) -> Result<Vec<AsOf<Message>>, String> {
+    share_files(core, shared, paths, to, |_| {})
+}
+
+fn share_files(
+    core: &SelfEcho,
+    shared: &Shared,
+    paths: Vec<String>,
+    to: Option<&str>,
+    on_sent: impl Fn(&Message),
 ) -> Result<Vec<AsOf<Message>>, String> {
     let send = |path: String| -> Result<_, String> {
         let preview = match crate::preview::of_file(Path::new(&path))? {
@@ -30,7 +39,10 @@ pub fn send_files(
     let mut sent = Vec::with_capacity(total);
     for path in paths {
         match send(path) {
-            Ok(message) => sent.push(message),
+            Ok(message) => {
+                on_sent(&message.value);
+                sent.push(message);
+            }
             Err(reason) if sent.is_empty() => return Err(reason),
             Err(reason) => return Err(format!("Sent {} of {total} files. {reason}", sent.len())),
         }
@@ -50,16 +62,43 @@ pub enum Text {
 /// text when `text` says so.
 pub fn send_clipboard(
     app: &AppHandle,
-    core: &Arc<SelfEcho>,
+    core: &SelfEcho,
     shared: &Shared,
     text: Text,
     to: Option<&str>,
 ) -> Result<Vec<AsOf<Message>>, String> {
+    let confirm = |what: &str| -> Result<bool, String> {
+        if matches!(text, Text::Send) {
+            return Ok(true);
+        }
+        let recipient = match to {
+            None => "everyone".to_string(),
+            Some(id) => {
+                let device = core
+                    .devices()
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .find(|d| d.id == id)
+                    .ok_or("That device is no longer in the group.")?;
+                format!("{} · {:.8}", device.name, device.id)
+            }
+        };
+        Ok(crate::files::confirm_send(app, what, &recipient))
+    };
     let mut clipboard = arboard::Clipboard::new().map_err(clipboard_error)?;
     match clipboard.get().file_list() {
         Ok(files) if !files.is_empty() => {
+            let count = files.len();
             let paths = files.into_iter().map(crate::launch::text).collect::<Result<_, _>>()?;
-            return send_files(core, shared, paths, to);
+            if !confirm(&format!("{count} pasted file(s)"))? {
+                return Ok(Vec::new());
+            }
+            return share_files(core, shared, paths, to, |message| {
+                if matches!(&message.content, selfecho_core::api::Content::File { file } if file.image.is_some())
+                {
+                    queue_paste(shared, message);
+                }
+            });
         }
         Ok(_) | Err(arboard::Error::ContentNotAvailable) => {}
         Err(e) => return Err(clipboard_error(e)),
@@ -74,6 +113,9 @@ pub fn send_clipboard(
         }
         Err(e) => return Err(clipboard_error(e)),
     };
+    if !confirm("the pasted image")? {
+        return Ok(Vec::new());
+    }
     let too_large = || "The image on the clipboard is too large.".to_owned();
     let width = u32::try_from(pasted.width).map_err(|_| too_large())?;
     let height = u32::try_from(pasted.height).map_err(|_| too_large())?;
@@ -87,20 +129,14 @@ pub fn send_clipboard(
     let preview = Some(FilePreview::Image(preview));
     let message =
         core.send_data(name, png, preview, to.map(str::to_owned)).map_err(|e| e.to_string())?;
-    let settings = crate::screenshot::current_settings();
-    // A development run on a Mac has no recognizer to ask.
-    if cfg!(windows) && settings.auto_ocr_pasted_images {
-        let (app, core, id, rgba) =
-            (app.clone(), core.clone(), message.id.clone(), image.into_rgba8());
-        tauri::async_runtime::spawn_blocking(move || {
-            let language = settings.ocr_language.as_deref();
-            if let Err(error) = crate::ocr::add_text(&core, id, &rgba, language) {
-                let text = format!("The pasted image was sent without its text. {error}");
-                crate::resident::problem(&app, text);
-            }
-        });
-    }
+    queue_paste(shared, &message);
     Ok(vec![AsOf { value: message, as_of }])
+}
+
+fn queue_paste(shared: &Shared, message: &Message) {
+    if crate::screenshot::current_settings().auto_ocr_pasted_images {
+        shared.queue_image(&message.id);
+    }
 }
 
 fn send_clipboard_text(

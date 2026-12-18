@@ -399,6 +399,11 @@ final class DemoCore: SelfEchoProtocol {
         throw SelfEchoError.Unreachable(message: "Could not reach that device. Check that both are on the same network.")
     }
 
+    func expiringCount(days: UInt32) throws -> UInt64 {
+        let cutoff = Int64(Date().timeIntervalSince1970 * 1000) - Int64(days) * 86_400_000
+        return state.withLock { UInt64($0.messages.filter { !$0.kept && $0.atMs < cutoff }.count) }
+    }
+
     func settings() throws -> DeviceSettings {
         state.withLock { $0.settings }
     }

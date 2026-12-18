@@ -3575,6 +3575,7 @@ name = "selfecho-windows"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "clipboard-win",
  "image",
  "libc",
  "log",

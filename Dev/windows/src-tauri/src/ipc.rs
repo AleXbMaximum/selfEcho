@@ -5,10 +5,9 @@
 
 use crate::device::{core, AsOf, HostEvent, Phase, Shared};
 use crate::firewall::Firewall;
-use crate::media::MessageFile;
 use selfecho_core::api::{
-    Activity, Conversation, Device, DeviceSettings, FileKind, Filter, Invitation, Message, Nearby,
-    Page, Platform, RemovedFile, SelfEcho, Totals,
+    Activity, Conversation, Device, DeviceSettings, Filter, Invitation, Message, Nearby, Page,
+    Platform, RemovedFile, SelfEcho, Totals,
 };
 use std::sync::Arc;
 use tauri::{ipc::Channel, AppHandle, State};
@@ -41,6 +40,7 @@ pub fn commands() -> tauri_specta::Builder<tauri::Wry> {
             join_address,
             settings,
             change_settings,
+            expiring_count,
             pick_folder,
             pick_files,
             totals,
@@ -61,8 +61,12 @@ pub fn commands() -> tauri_specta::Builder<tauri::Wry> {
             recognize_image,
             open_folder,
             open_file,
+            save_as,
+            drag_file,
             reveal,
             copy_text,
+            copy_files,
+            copy_image,
             firewall_state,
             allow_firewall,
         ])
@@ -314,6 +318,12 @@ pub async fn join_address(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn expiring_count(shared: State<'_, Shared>, days: u32) -> Answer<u64> {
+    blocking(&shared, move |core| core.expiring_count(days).map_err(user_text)).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn settings(shared: State<'_, Shared>) -> Answer<DeviceSettings> {
     core(&shared)?.settings().map_err(user_text)
 }
@@ -458,16 +468,12 @@ pub async fn capture_screenshot(app: AppHandle) -> Answer<()> {
 #[tauri::command]
 #[specta::specta]
 pub async fn recognize_image(shared: State<'_, Shared>, message: String) -> Answer<()> {
+    if shared.receiving_text(&message) {
+        return Ok(());
+    }
     blocking(&shared, move |core| {
-        let path = match crate::media::message_file(&core, message.clone()).map_err(user_text)? {
-            MessageFile::Here { path, kind: FileKind::Image } => path,
-            MessageFile::Away { kind: FileKind::Image } => {
-                return Err("Get the image on this device before recognizing text.".into());
-            }
-            MessageFile::Here { .. } | MessageFile::Away { .. } | MessageFile::Text => {
-                return Err("Only images can be recognized.".into());
-            }
-        };
+        let path =
+            crate::media::message_file(&core, message.clone()).map_err(user_text)?.image_path()?;
         let language = crate::screenshot::current_settings().ocr_language;
         let Some(document) = crate::ocr::recognize_file(&path, language.as_deref())? else {
             return Err("No text was detected in this image.".into());
@@ -484,11 +490,15 @@ pub async fn open_folder(app: AppHandle, shared: State<'_, Shared>) -> Answer<()
     crate::files::open(&app, folder).await
 }
 
-/// Opens a file in the app Windows uses for it. One that is no longer there fails with a sentence
-/// naming it and where it was.
+/// Resolve the current attachment again in case its message expired while the menu was open.
 #[tauri::command]
 #[specta::specta]
-pub async fn open_file(app: AppHandle, path: String) -> Answer<()> {
+pub async fn open_file(app: AppHandle, shared: State<'_, Shared>, message: String) -> Answer<()> {
+    let path = blocking(&shared, move |core| {
+        let path = crate::media::message_file(&core, message).map_err(user_text)?.local_path()?;
+        crate::launch::text(path)
+    })
+    .await?;
     crate::files::open(&app, path).await
 }
 
@@ -503,6 +513,46 @@ pub async fn reveal(app: AppHandle, path: String) -> Answer<()> {
 #[specta::specta]
 pub async fn copy_text(app: AppHandle, text: String) -> Answer<()> {
     crate::files::copy_text(&app, text)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_as(app: AppHandle, shared: State<'_, Shared>, message: String) -> Answer<()> {
+    blocking(&shared, move |core| crate::files::save_as(&app, &core, message)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn drag_file(app: AppHandle, shared: State<'_, Shared>, message: String) -> Answer<()> {
+    blocking(&shared, move |core| {
+        let path = crate::media::message_file(&core, message).map_err(user_text)?.local_path()?;
+        crate::files::drag_file(&app, path)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn copy_files(shared: State<'_, Shared>, messages: Vec<String>) -> Answer<()> {
+    blocking(&shared, move |core| {
+        let paths = messages
+            .into_iter()
+            .map(|id| crate::media::message_file(&core, id).map_err(user_text)?.local_path())
+            .collect::<Answer<Vec<_>>>()?;
+        crate::files::copy_files(&paths)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn copy_image(shared: State<'_, Shared>, message: String) -> Answer<()> {
+    blocking(&shared, move |core| {
+        let file = crate::media::message_file(&core, message).map_err(user_text)?;
+        let path = file.image_path()?;
+        crate::files::copy_pixels(crate::media::read_image(&path)?)
+    })
+    .await
 }
 
 /// Whether Windows Firewall lets other devices connect to selfEcho; always open on a Mac.

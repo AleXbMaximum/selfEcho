@@ -26,7 +26,20 @@ pub enum Applied {
 /// What an entry costs in a batch beyond its kind and body: id, stamp and framing.
 const ENTRY_OVERHEAD: usize = 64;
 
+const EXPIRING: &str = "FROM messages m
+    LEFT JOIN keeps k ON k.target_author = m.author AND k.target_seq = m.seq
+    WHERE m.at < ?2 AND COALESCE(k.keep, 0) = 0";
+
 impl Store {
+    /// A preview must not count direct messages this device only relays.
+    pub fn expiring_count(&self, me: DeviceId, before: Stamp) -> Result<u64> {
+        Ok(self.lock().query_row(
+            &format!("SELECT COUNT(*) {EXPIRING} AND ({SHOWN})"),
+            params![me.as_bytes(), before.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// New entries get at least this number. Pass the time in milliseconds at every start.
     ///
     /// A database that was restored from a backup has forgotten its last entries, but its peers
@@ -154,9 +167,7 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let expired = {
             let mut stmt = tx.prepare(&format!(
-                "SELECT m.id, m.author, m.seq, {SHOWN} FROM messages m
-                 LEFT JOIN keeps k ON k.target_author = m.author AND k.target_seq = m.seq
-                 WHERE m.at < ?2 AND COALESCE(k.keep, 0) = 0
+                "SELECT m.id, m.author, m.seq, {SHOWN} {EXPIRING}
                  ORDER BY m.at, m.author, m.seq"
             ))?;
             let rows = stmt.query_map(params![me.as_bytes(), before.0], |row| {

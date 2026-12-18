@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { returnKey } from "../../model/composerKeys";
 import { conversationKey, recipientName } from "../../model/conversation";
 import { Icon } from "../controls/Icon";
@@ -9,23 +9,15 @@ const maxFieldHeight = 140;
 
 /**
  * The message field for the open conversation: Enter sends, Shift+Enter starts a line, a paste of
- * files or an image sends them. Each conversation keeps its own unsent text.
+ * files or an image asks before sending. Each conversation keeps its own unsent text.
  */
 export function Composer() {
   const store = useStore();
   const key = conversationKey(store.conversation);
-  const drafts = useRef(new Map<string, string>());
-  const [text, setText] = useState("");
-  const [shownKey, setShownKey] = useState(key);
-  const [sending, setSending] = useState(false);
+  const text = useSyncExternalStore(store.subscribeDraft, store.getDraft);
+  const sending = store.sendingDraft;
   const { error, attempt, clear } = useAttempt();
   const field = useRef<HTMLTextAreaElement>(null);
-
-  if (shownKey !== key) {
-    drafts.current.set(shownKey, text);
-    setShownKey(key);
-    setText(drafts.current.get(key) ?? "");
-  }
 
   useLayoutEffect(() => {
     const el = field.current;
@@ -41,26 +33,14 @@ export function Composer() {
   const to = recipientName(store.conversation, store.devices);
   const trimmed = text.trim();
 
-  const send = () => {
-    if (trimmed === "" || sending) return;
-    const conversation = store.conversation;
-    setSending(true);
-    attempt(async () => {
-      try {
-        await store.sendText(trimmed, conversation);
-        if (conversationKey(store.conversation) === conversationKey(conversation)) setText("");
-        else drafts.current.delete(conversationKey(conversation));
-      } finally {
-        setSending(false);
-      }
-    });
-  };
+  const send = () => attempt(() => store.sendDraft());
 
   return (
     <div className="composer">
       {error && <InfoBar tone="error" text={error} onDismiss={clear} />}
       <div className="composer-box">
         <textarea
+          key={key}
           ref={field}
           className="composer-field"
           rows={1}
@@ -68,7 +48,7 @@ export function Composer() {
           readOnly={sending}
           placeholder={`Message ${to}`}
           aria-label={`Message ${to}`}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => store.setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key !== "Enter") return;
             // 229 is what a key press reports while an input method composes.

@@ -882,6 +882,15 @@ fn image_ocr_text_and_markdown_sync_search_validate_and_forward() {
         .core()
         .send_data("Screenshot.png".into(), b"fake-png-bytes".to_vec(), preview, None)
         .unwrap();
+    pc.until("offline OCR offered after the original arrives", || {
+        pc.heard
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, Event::ImageReady { id } if *id == shot.id))
+    });
+    assert!(matches!(pc.file("Screenshot.png").here, Here::Yes { .. }));
     let note = mac.core().send_text("plain note".into(), None).unwrap();
 
     for (label, message, text, markdown) in [
@@ -905,6 +914,17 @@ fn image_ocr_text_and_markdown_sync_search_validate_and_forward() {
         })
     });
     assert_eq!(pc.core().search("Calibration".into(), 10).unwrap().len(), 1);
+    assert_eq!(
+        pc.heard
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| { matches!(event, Event::ImageReady { id } if *id == shot.id) })
+            .count(),
+        1,
+        "OCR updates must not trigger another reading"
+    );
     // A file on its way would change the card between the two readings.
     pc.until_here("Screenshot.png");
     assert_eq!(pc.core().message(shot.id.clone()).unwrap(), pc.messages()[0]);

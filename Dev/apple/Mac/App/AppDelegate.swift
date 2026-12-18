@@ -108,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func connect(_ store: SelfEchoStore) {
         notifier?.follow(store)
         store.onAdded = { [weak self] messages in self?.added(messages) }
+        store.onImageReady = { [weak self] id in self?.screenshots.queueImage(id, pasted: false) }
         networkWatcher = NetworkWatcher(core: store.core)
     }
 
@@ -325,6 +326,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc func sendClipboardToAll() { sendContents(to: .all) }
 
+    /// Text views handle Copy first through the normal responder chain.
+    private var selectedAttachments: AttachmentCopy? {
+        guard NSApp.keyWindow === mainWindow?.window, let store = model.store,
+              model.navigation.search.isEmpty, !model.navigation.selection.isEmpty else { return nil }
+        return AttachmentCopy.preferred(for: store.timeline.messages.filter { model.navigation.selection.contains($0.id) })
+    }
+
+    @objc func copy(_ sender: Any?) {
+        if let selectedAttachments { actions.copyAttachment(selectedAttachments) }
+    }
+
     private func sendContents(to conversation: Conversation) {
         let contents = Pasteboard.read(.general)
         Task {
@@ -340,9 +352,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// screenshot settings ask for it.
     func sendPasteboard(_ contents: PasteboardContents, to conversation: Conversation) async throws {
         guard let store = model.store else { return }
-        let sent = try await Pasteboard.send(contents, with: store, to: conversation)
-        if let sent, model.screenshotSettings.autoOcrPastedImages, case .image(let data) = contents {
-            screenshots.recognizeInBackground(sent.id, from: .data(data))
+        try await Pasteboard.send(contents, with: store, to: conversation) { id in
+            screenshots.queueImage(id, pasted: true)
         }
     }
 
@@ -374,6 +385,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let store = model.store else { return menuItem.action == #selector(showMain) || menuItem.action == #selector(openSettings) }
         switch menuItem.action {
+        case #selector(NSText.copy(_:)):
+            return selectedAttachments != nil
         case #selector(showFilter(_:)):
             menuItem.state = store.timeline.filter == MainMenu.filters[menuItem.tag] ? .on : .off
         case #selector(sendClipboard):
@@ -424,7 +437,7 @@ final class MacActions {
     }
 
     func isRecognizing(_ messageID: String) -> Bool {
-        delegate?.model.recognizing.contains(messageID) == true
+        delegate?.model.store?.recognizing.contains(messageID) == true
     }
 
     func sendText(_ text: String, to conversation: Conversation) {
@@ -465,6 +478,49 @@ final class MacActions {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
+    func openFile(_ id: String) {
+        guard let store = delegate?.model.store else { return }
+        Task {
+            do {
+                let url = try await store.original(id)
+                _ = try await NSWorkspace.shared.open(url, configuration: .init())
+            } catch { store.report(userMessage(for: error)) }
+        }
+    }
+
+    func saveAs(_ id: String) {
+        guard let store = delegate?.model.store else { return }
+        Task {
+            do {
+                let original = try await store.original(id)
+                let panel = NSSavePanel()
+                panel.title = "Save a new copy"
+                panel.nameFieldStringValue = original.lastPathComponent
+                panel.canCreateDirectories = true
+                guard await panel.begin() == .OK, let destination = panel.url else { return }
+                let current = try await store.original(id)
+                guard current == original else {
+                    store.report("The file changed. Choose Save As again.")
+                    return
+                }
+                try await Task.detached {
+                    try FileManager.default.copyItem(at: current, to: destination)
+                }.value
+            } catch { store.report("Could not save a new copy. \(userMessage(for: error))") }
+        }
+    }
+
+    func copyAttachment(_ copy: AttachmentCopy) {
+        guard let store = delegate?.model.store else { return }
+        Task {
+            do {
+                try await copy.write(to: .general, reading: store.message)
+            } catch {
+                store.report(userMessage(for: error))
+            }
+        }
+    }
+
     /// Opens the file picker over the main window and sends what the user picks to the open
     /// conversation.
     func attach(onError: @escaping @MainActor (String) -> Void) {
@@ -503,6 +559,35 @@ final class MacActions {
                 }
             }
         }
+    }
+
+    func drop(_ providers: [NSItemProvider], to conversation: Conversation) {
+        DroppedFiles.load(providers) { result in
+            switch result {
+            case .success(let urls): self.send(urls, to: conversation)
+            case .failure(let error): self.report(error.localizedDescription)
+            }
+        }
+    }
+
+    func confirmSend(_ what: String, to target: Conversation) -> Bool {
+        guard let store = delegate?.model.store else { return false }
+        let recipient: String
+        switch target {
+        case .all: recipient = "everyone"
+        case .with(let id):
+            guard let device = store.device(of: target) else {
+                report("That device is no longer in the group.")
+                return false
+            }
+            recipient = "\(device.name) · \(id.prefix(8))"
+        }
+        let alert = NSAlert()
+        alert.messageText = "Send \(what) to \(recipient)?"
+        alert.informativeText = "This sends the attachment immediately. Your typed draft stays in the conversation."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Send")
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func send(_ urls: [URL], to target: Conversation) {

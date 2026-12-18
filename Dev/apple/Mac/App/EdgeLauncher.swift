@@ -154,6 +154,9 @@ final class EdgeLauncher: NSView {
             delegate.showMain()
             return false
         }
+        guard delegate.actions.confirmSend(urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) files", to: .all) else {
+            return false
+        }
         delegate.actions.send(urls, to: .all)
         return true
     }

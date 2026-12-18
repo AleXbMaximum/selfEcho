@@ -71,7 +71,7 @@ public enum ImagePreviewMaker {
         throw ImagePreviewError.tooLarge(name)
     }
 
-    private static func thumbnail(of source: CGImageSource, side: Int) -> CGImage? {
+    static func thumbnail(of source: CGImageSource, side: Int) -> CGImage? {
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

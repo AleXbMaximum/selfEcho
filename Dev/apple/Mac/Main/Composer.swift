@@ -1,12 +1,17 @@
 import AppKit
 import SelfEchoKit
+import SelfEchoCore
 import SwiftUI
 
 struct Composer: View {
     let store: SelfEchoStore
     let navigation: MainNavigation
     let actions: MacActions
-    @State private var text = ""
+    let conversation: Conversation
+    private var text: String {
+        get { navigation.drafts[conversation] }
+        nonmutating set { navigation.drafts[conversation] = newValue }
+    }
     @State private var height: CGFloat = ComposerField.lineHeight
     @State private var error: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -29,7 +34,7 @@ struct Composer: View {
                 .help("Send files")
 
                 ComposerField(
-                    text: $text, height: $height, placeholder: prompt, focusToken: navigation.composerFocus,
+                    text: Binding(get: { text }, set: { text = $0 }), height: $height, placeholder: prompt, focusToken: navigation.composerFocus,
                     onSend: send, onPaste: paste
                 )
                 .frame(height: height)
@@ -66,14 +71,14 @@ struct Composer: View {
 
     /// "Message everyone", "Message Lab PC".
     private var prompt: String {
-        Format.messagePrompt(to: store.device(of: store.timeline.conversation)?.name)
+        Format.messagePrompt(to: store.device(of: conversation)?.name)
     }
 
     private func send() {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return }
         do {
-            try store.sendText(message, to: store.timeline.conversation)
+            try store.sendText(message, to: conversation)
             text = ""
             error = nil
         } catch {
@@ -82,7 +87,13 @@ struct Composer: View {
     }
 
     private func paste(_ contents: PasteboardContents) {
-        let conversation = store.timeline.conversation
+        let what: String
+        switch contents {
+        case .files(let urls): what = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) files"
+        case .image: what = "the pasted image"
+        case .text, .nothing: return
+        }
+        guard actions.confirmSend(what, to: conversation) else { return }
         Task {
             do {
                 try await actions.sendPasteboard(contents, to: conversation)
@@ -95,7 +106,7 @@ struct Composer: View {
 }
 
 /// An AppKit text view, because Return has to leave an input method's composition alone and
-/// a paste of files or an image has to become a send.
+/// a paste of files or an image needs a separate send confirmation.
 struct ComposerField: NSViewRepresentable {
     static let lineHeight: CGFloat = 22
     static let maxHeight: CGFloat = 140

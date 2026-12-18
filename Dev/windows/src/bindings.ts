@@ -49,6 +49,7 @@ export const commands = {
 	joinAddress: (address: string, code: string) => __TAURI_INVOKE<Device>("join_address", { address, code }),
 	settings: () => __TAURI_INVOKE<DeviceSettings>("settings"),
 	changeSettings: (settings: DeviceSettings) => __TAURI_INVOKE<null>("change_settings", { settings }),
+	expiringCount: (days: number) => __TAURI_INVOKE<number>("expiring_count", { days }),
 	/**  The folder the user picks, or `None` when they cancel. */
 	pickFolder: () => __TAURI_INVOKE<string | null>("pick_folder"),
 	/**  Files to send to `to`, chosen in the system's picker; empty when the user cancels. */
@@ -75,14 +76,15 @@ export const commands = {
 	 */
 	recognizeImage: (message: string) => __TAURI_INVOKE<null>("recognize_image", { message }),
 	openFolder: () => __TAURI_INVOKE<null>("open_folder"),
-	/**
-	 *  Opens a file in the app Windows uses for it. One that is no longer there fails with a sentence
-	 *  naming it and where it was.
-	 */
-	openFile: (path: string) => __TAURI_INVOKE<null>("open_file", { path }),
+	/**  Resolve the current attachment again in case its message expired while the menu was open. */
+	openFile: (message: string) => __TAURI_INVOKE<null>("open_file", { message }),
+	saveAs: (message: string) => __TAURI_INVOKE<null>("save_as", { message }),
+	dragFile: (message: string) => __TAURI_INVOKE<null>("drag_file", { message }),
 	/**  Shows the file selected in Explorer, or fails as `open_file` does. */
 	reveal: (path: string) => __TAURI_INVOKE<null>("reveal", { path }),
 	copyText: (text: string) => __TAURI_INVOKE<null>("copy_text", { text }),
+	copyFiles: (messages: string[]) => __TAURI_INVOKE<null>("copy_files", { messages }),
+	copyImage: (message: string) => __TAURI_INVOKE<null>("copy_image", { message }),
 	/**  Whether Windows Firewall lets other devices connect to selfEcho; always open on a Mac. */
 	firewallState: () => __TAURI_INVOKE<Firewall>("firewall_state"),
 	/**
@@ -159,6 +161,8 @@ export type Event =
 { kind: "added"; messages: Message[] } |
 /**  Anything about these changed: delivery, the file's state, its text, the kept mark. */
 { kind: "changed"; messages: Message[] } |
+/**  A received original became available without text. The local OCR preference applies. */
+{ kind: "imageReady"; id: string } |
 /**  Gone from every view: expired, or recalled by any device. */
 { kind: "expired"; ids: string[] } |
 /**  Read `devices` again. */
@@ -252,6 +256,8 @@ export type HostEvent =
 { kind: "failed"; text: string } |
 /**  From the core, numbered from 1 in the order the core sent them. */
 { kind: "core"; number: number; event: Event } |
+/**  The resident host keeps receiving originals after the window closes. */
+{ kind: "ocrStatus"; id: string; running: boolean; error: string | null } |
 /**  Show this place. One asked for while no page listened comes right after `subscribe`. */
 { kind: "go"; to: Place } |
 /**  Something the host could not do, in words for the user. */
@@ -384,6 +390,7 @@ export type ScreenshotSettings = {
 	jpegQuality: number,
 	autoOcrScreenshots: boolean,
 	autoOcrPastedImages: boolean,
+	autoOcrReceivedImages?: boolean,
 	/**  Windows OCR BCP-47 language tag, or `None` for the user's Windows profile languages. */
 	ocrLanguage: string | null,
 };

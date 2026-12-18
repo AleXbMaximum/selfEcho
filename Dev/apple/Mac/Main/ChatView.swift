@@ -29,6 +29,7 @@ struct ChatView: View {
             click: { message in
                 let flags = NSEvent.modifierFlags
                 let click = MessageSelection.Click(command: flags.contains(.command), shift: flags.contains(.shift))
+                if click != .plain { NSApp.keyWindow?.makeFirstResponder(nil) }
                 return navigation.selection.click(message.id, click, shown: store.timeline.messages.map(\.id))
             },
             carried: { message in
@@ -176,7 +177,8 @@ struct ConversationBar: View {
                         SelectionBar(store: store, navigation: navigation, actions: actions)
                             .glassEffectTransition(.materialize)
                     }
-                    Composer(store: store, navigation: navigation, actions: actions)
+                    Composer(store: store, navigation: navigation, actions: actions, conversation: store.timeline.conversation)
+                        .id(store.timeline.conversation)
                 }
             }
             .padding(.vertical, 12)
@@ -192,12 +194,17 @@ private struct SelectionBar: View {
     let actions: MacActions
 
     var body: some View {
-        let ids = store.timeline.messages.map(\.id).filter(navigation.selection.contains)
+        let selected = store.timeline.messages.filter { navigation.selection.contains($0.id) }
+        let ids = selected.map(\.id)
         HStack(spacing: 8) {
             Text("\(Format.messageCount(ids.count)) selected")
                 .font(.callout.weight(.medium))
                 .padding(.leading, 8)
             Divider().frame(height: 16)
+            if let copy = AttachmentCopy.preferred(for: selected) {
+                Button(copy.title) { actions.copyAttachment(copy) }
+                    .help("\(copy.title) (⌘C)")
+            }
             Menu("Send to") {
                 ForEach(store.sendTargets, id: \.self) { target in
                     Button(Format.sendTarget(store.device(of: target)?.name)) {

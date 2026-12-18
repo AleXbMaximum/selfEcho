@@ -43,6 +43,8 @@ pub enum HostEvent {
     Failed { text: String },
     /// From the core, numbered from 1 in the order the core sent them.
     Core { number: u64, event: Event },
+    /// The resident host keeps receiving originals after the window closes.
+    OcrStatus { id: String, running: bool, error: Option<String> },
     /// Show this place. One asked for while no page listened comes right after `subscribe`.
     Go { to: Place },
     /// Something the host could not do, in words for the user.
@@ -59,6 +61,13 @@ struct Inner {
     state: Mutex<State>,
     window: Mutex<Window>,
     last: AtomicU64,
+    recognition: Mutex<Recognition>,
+}
+
+#[derive(Default)]
+struct Recognition {
+    queue: std::collections::VecDeque<String>,
+    running: bool,
 }
 
 #[derive(Default)]
@@ -84,6 +93,7 @@ impl Shared {
             state: Mutex::new(State::Opening),
             window: Mutex::new(Window::default()),
             last: AtomicU64::new(0),
+            recognition: Mutex::default(),
         }))
     }
 
@@ -127,6 +137,9 @@ impl Shared {
         }
         window.channel = Some(events);
         drop(window);
+        for id in &self.0.recognition.lock().expect("OCR queue").queue {
+            self.send(HostEvent::OcrStatus { id: id.clone(), running: true, error: None });
+        }
         match &*self.state() {
             State::Opening => Phase::Opening,
             State::Ready(core) => {
@@ -177,14 +190,66 @@ impl Shared {
             return;
         }
         if let Some(text) = problem {
-            let mut window = self.window();
-            if !window.problems.contains(&text) {
-                if window.problems.len() == HELD_PROBLEMS {
-                    window.problems.remove(0);
-                }
-                window.problems.push(text);
-            }
+            self.hold_problem(text);
         }
+    }
+
+    fn hold_problem(&self, text: String) {
+        let mut window = self.window();
+        if !window.problems.contains(&text) {
+            if window.problems.len() == HELD_PROBLEMS {
+                window.problems.remove(0);
+            }
+            window.problems.push(text);
+        }
+    }
+
+    pub fn receiving_text(&self, id: &String) -> bool {
+        self.0.recognition.lock().expect("OCR queue").queue.contains(id)
+    }
+
+    pub fn queue_image(&self, id: &String) {
+        if !cfg!(windows) {
+            return;
+        }
+        let mut work = self.0.recognition.lock().expect("OCR queue");
+        if work.queue.contains(id) {
+            return;
+        }
+        work.queue.push_back(id.clone());
+        self.send(HostEvent::OcrStatus { id: id.clone(), running: true, error: None });
+        drop(work);
+        self.read_images();
+    }
+
+    /// A burst of photos must not allocate a full-size bitmap for each one at once.
+    fn read_images(&self) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        let mut work = self.0.recognition.lock().expect("OCR queue");
+        if work.running || work.queue.is_empty() {
+            return;
+        }
+        work.running = true;
+        drop(work);
+        let shared = self.clone();
+        tauri::async_runtime::spawn_blocking(move || loop {
+            let mut work = shared.0.recognition.lock().expect("OCR queue");
+            let Some(id) = work.queue.front().cloned() else {
+                work.running = false;
+                return;
+            };
+            drop(work);
+            let error = crate::ocr::read_queued(&core, &id).err();
+            let mut work = shared.0.recognition.lock().expect("OCR queue");
+            work.queue.pop_front();
+            if !shared.send(HostEvent::OcrStatus { id, running: false, error: error.clone() }) {
+                if let Some(text) = error {
+                    shared.hold_problem(text);
+                }
+            }
+        });
     }
 
     fn opened(&self, result: Result<Arc<SelfEcho>, String>) {
@@ -200,6 +265,7 @@ impl Shared {
             }
         };
         self.send(event);
+        self.read_images();
     }
 }
 
@@ -215,6 +281,11 @@ struct Relay {
 
 impl Listener for Relay {
     fn on_event(&self, event: Event) {
+        if let Event::ImageReady { id } = &event {
+            if crate::screenshot::current_settings().auto_ocr_received_images {
+                self.shared.queue_image(id);
+            }
+        }
         crate::resident::on_core_event(&self.app, &event);
         let number = self.shared.0.last.fetch_add(1, Ordering::SeqCst) + 1;
         self.shared.send_core(number, event);

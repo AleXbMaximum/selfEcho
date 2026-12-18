@@ -9,7 +9,7 @@ import { entryAt } from "../frame/dropPlace";
 /** A press that moves this far is a drag, not a click. */
 const threshold = 5;
 /** A press here does what the control does, or selects text. */
-const notADrag = "input, textarea, select, video, .selectable, .message-tools";
+const notADrag = "button:not(.media-button), a, input, textarea, select, video, .selectable, .message-tools";
 
 type Follower = (at: Point) => void;
 const followers = new Set<Follower>();
@@ -30,7 +30,8 @@ export function followPointer(follower: Follower) {
  */
 export function pressMessage(store: Store, id: string, down: PointerEvent) {
   if (down.button !== 0 || down.ctrlKey || down.metaKey || down.shiftKey) return;
-  if (!(down.target instanceof Element) || down.target.closest(notADrag)) return;
+  if (!(down.target instanceof Element)) return;
+  if (down.target.closest(notADrag) && !down.target.closest(".forward-grip")) return;
   const start = { x: down.clientX, y: down.clientY };
   let dragging = false;
 

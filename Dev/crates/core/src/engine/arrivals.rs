@@ -59,6 +59,7 @@ impl Engine {
         }
         // An added message may already be kept: what is shown is read back, not assembled.
         let added = self.views(added)?;
+        self.offer_image_text(&added);
         for messages in chunks(added) {
             self.events.send(Event::Added { messages });
         }

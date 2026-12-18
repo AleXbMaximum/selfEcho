@@ -39,6 +39,10 @@ struct DeviceSettingsForm: View {
     @State private var loginError: String?
     @State private var startsAtLogin = SMAppService.mainApp.status == .enabled
     @State private var reviewingRemoved = false
+    @State private var reviewingRetention = false
+    @State private var checkingRetention = false
+    @State private var proposedDays: UInt32?
+    @State private var expiring: UInt64 = 0
     /// The action whose shortcut the next key press sets.
     @State private var recording: ShortcutAction?
     /// Why the last key pressed while recording cannot be a shortcut.
@@ -173,7 +177,7 @@ struct DeviceSettingsForm: View {
                         set: { next in actions.updateScreenshotSettings { $0.autoOcrScreenshots = next } }
                     )) {
                         Text("Recognize text in screenshots automatically")
-                        Text("Runs offline with Apple Vision and syncs Markdown to every device.")
+                        Text("Apple Vision reads Chinese and English offline. Text syncs with the image.")
                     }
                     Toggle(isOn: Binding(
                         get: { model.screenshotSettings.autoOcrPastedImages },
@@ -181,6 +185,13 @@ struct DeviceSettingsForm: View {
                     )) {
                         Text("Also recognize pasted images")
                         Text("Recognize text when pasting an image from the clipboard.")
+                    }
+                    Toggle(isOn: Binding(
+                        get: { model.screenshotSettings.autoOcrReceivedImages },
+                        set: { next in actions.updateScreenshotSettings { $0.autoOcrReceivedImages = next } }
+                    )) {
+                        Text("Recognize text in received images")
+                        Text("When an original arrives without text, read it offline and sync the text with the image. For older images, right-click and choose Recognize text.")
                     }
                     if let error = model.screenshotSettingsError {
                         Text(error).foregroundStyle(.red)
@@ -205,7 +216,7 @@ struct DeviceSettingsForm: View {
                         Text("Keep the folder under")
                         Text("When it fills up, the oldest files go first.")
                     }
-                    Picker(selection: binding(\.messageDays)) {
+                    Picker(selection: Binding(get: { settings.messageDays }, set: reviewRetention)) {
                         ForEach(options([30, 90, 180, 365, 730], current: settings.messageDays), id: \.self) { days in
                             Text(Self.messageDays(days)).tag(UInt32?.some(days))
                         }
@@ -213,6 +224,17 @@ struct DeviceSettingsForm: View {
                     } label: {
                         Text("Keep messages for")
                         Text("The same on every device. Previews and text in images stay with the message.")
+                    }
+                    .disabled(checkingRetention)
+                    .confirmationDialog("Shorten message history on every device?", isPresented: $reviewingRetention, titleVisibility: .visible) {
+                        if let days = proposedDays {
+                            Button("Keep for \(Self.messageDays(days))", role: .destructive) {
+                                change { $0.messageDays = days }
+                            }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("\(Format.messageCount(Int(expiring))) visible on this Mac would expire now. Other devices may have different counts. Kept messages stay. Expired messages cannot be restored.")
                     }
                     LabeledContent {
                         Button("Review") { reviewingRemoved = true }
@@ -323,6 +345,23 @@ struct DeviceSettingsForm: View {
     private func options<T: Comparable>(_ values: [T], current: T?) -> [T] {
         guard let current, !values.contains(current) else { return values }
         return (values + [current]).sorted()
+    }
+
+    private func reviewRetention(_ days: UInt32?) {
+        guard let current = store.settings, days != current.messageDays else { return }
+        guard let days, current.messageDays.map({ days < $0 }) ?? true else {
+            change { $0.messageDays = days }
+            return
+        }
+        checkingRetention = true
+        Task {
+            defer { checkingRetention = false }
+            do {
+                expiring = try await store.expiringCount(days: days)
+                proposedDays = days
+                reviewingRetention = true
+            } catch { self.error = userMessage(for: error) }
+        }
     }
 
     private func binding<T>(_ keyPath: WritableKeyPath<DeviceSettings, T>) -> Binding<T> {

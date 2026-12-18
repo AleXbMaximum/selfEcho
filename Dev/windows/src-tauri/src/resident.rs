@@ -31,7 +31,7 @@ const OPEN_FOLDER: &str = "open-folder";
 pub(crate) const SHORTCUTS: [(&str, &str); 4] = [
     (OPEN, "Open selfEcho"),
     (CAPTURE, "Capture screenshot"),
-    (SEND_CLIPBOARD, "Send clipboard"),
+    (SEND_CLIPBOARD, "Send clipboard to everyone"),
     (OPEN_FOLDER, "Open folder"),
 ];
 
@@ -369,8 +369,17 @@ pub(crate) fn send_dropped(app: &AppHandle, paths: Vec<String>) {
     run(app, |app| async move {
         let shared = app.state::<Shared>().inner().clone();
         let core = device::core(&shared)?;
-        crate::background(move || crate::sending::send_files(&core, &shared, paths, None))
-            .await??;
+        crate::background(move || {
+            if crate::files::confirm_send(
+                &app,
+                &format!("{} dropped file(s)", paths.len()),
+                "everyone",
+            ) {
+                crate::sending::send_files(&core, &shared, paths, None)?;
+            }
+            Ok::<_, String>(())
+        })
+        .await??;
         Ok(())
     });
 }

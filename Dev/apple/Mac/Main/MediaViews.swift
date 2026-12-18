@@ -210,7 +210,10 @@ struct ImageInspectorSheet: View {
                     }
                     Spacer()
                     if case .yes = file.here {
-                        Button(recognizing ? "Recognizing…" : "Recognize again") {
+                        Button("Copy image") { actions.copyAttachment(.image(message.id)) }
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                        Button(recognizing ? "Recognizing…" : (recognized.isEmpty ? "Recognize text" : "Recognize again")) {
                             actions.recognizeText(message)
                         }
                         .buttonStyle(.bordered)
@@ -232,8 +235,17 @@ struct ImageInspectorSheet: View {
                     .scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: SelfEchoMetrics.tileRadius, style: .continuous))
                     .frame(maxWidth: 340, maxHeight: 380)
+                    .contextMenu {
+                        if case .yes = file.here {
+                            Button("Copy image") { actions.copyAttachment(.image(message.id)) }
+                            Button("Copy file") { actions.copyAttachment(.files([message.id])) }
+                        }
+                    }
 
                     VStack(alignment: .leading, spacing: 10) {
+                        if let failure = store.recognitionErrors[message.id] {
+                            Text(failure).font(.callout).textSelection(.enabled)
+                        }
                         HStack {
                             Text("Text in the image")
                                 .font(.subheadline.weight(.semibold))
@@ -278,7 +290,7 @@ struct ImageInspectorSheet: View {
                             .buttonBorderShape(.capsule)
                     }
                     if let shown {
-                        Button("Send as text") {
+                        Button("Send as text to \(Format.recipient(store.device(of: store.timeline.conversation)?.name))") {
                             actions.sendText(shown, to: store.timeline.conversation)
                             dismiss()
                         }

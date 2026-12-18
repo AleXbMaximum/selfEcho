@@ -46,6 +46,13 @@ final class CaptureToolbarModel {
         if case .done(let result) = recognition { return result }
         return nil
     }
+
+    var recipient: String {
+        switch defaultConversation {
+        case .all: "everyone"
+        case .with(let id): otherDevices.first { $0.id == id }?.name ?? "a device that left the group"
+        }
+    }
 }
 
 /// The floating bar under a selection, with its quality and recognized-text popovers.
@@ -106,7 +113,10 @@ struct CaptureToolbar: View {
                     Button {
                         controller.sendImage(to: model.defaultConversation)
                     } label: {
-                        Label("Send", systemImage: "arrow.up")
+                        Label("Send to \(model.recipient)", systemImage: "arrow.up")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 180)
                             .font(.callout.weight(.semibold))
                             .padding(.leading, 12)
                             .padding(.trailing, model.otherDevices.isEmpty ? 12 : 8)
@@ -114,6 +124,7 @@ struct CaptureToolbar: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
+                    .help("Send to \(model.recipient)")
 
                     if !model.otherDevices.isEmpty {
                         Menu {
@@ -272,10 +283,12 @@ struct CaptureToolbar: View {
                         .buttonBorderShape(.capsule)
                         .controlSize(.small)
                     Spacer()
-                    Button("Send text") { controller.sendText(shown) }
-                        .buttonStyle(.borderless)
-                        .font(.callout)
                 }
+                Button("Send text to \(model.recipient)") { controller.sendText(shown) }
+                    .buttonStyle(.borderless)
+                    .font(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
         }
         .padding(14)

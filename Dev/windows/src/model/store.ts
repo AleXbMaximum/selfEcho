@@ -17,7 +17,7 @@ import type {
   Totals,
 } from "../bindings";
 import type { Host } from "../host/host";
-import { everyone, recipientName, recipientOf, sameConversation } from "./conversation";
+import { conversationKey, everyone, recipientName, recipientOf, sameConversation } from "./conversation";
 import { counted, sent as sentWords } from "./format";
 import { advance, type FileProgress, startProgress } from "./progress";
 import { carried, clicked, type Modifiers, noSelection, type Selection, within } from "./selection";
@@ -77,6 +77,8 @@ export class Store {
   search = "";
   /** The image or video open in the viewer, as it was when opened; `current` finds its newest state. */
   viewing: Message | null = null;
+  /** Search results can be outside the timeline when files arrive or gain recognized text. */
+  searchRevision = 0;
   /** A message the timeline brings into view once it is loaded. */
   focus: string | null = null;
   dragging: Dragging | null = null;
@@ -191,6 +193,12 @@ export class Store {
       case "core":
         this.apply(event.number, event.event);
         break;
+      case "ocrStatus":
+        if (event.running) this.recognizing.add(event.id);
+        else this.recognizing.delete(event.id);
+        if (event.error) this.ocrErrors.set(event.id, event.error);
+        else this.ocrErrors.delete(event.id);
+        break;
       case "go":
         this.go(event.to);
         break;
@@ -203,17 +211,22 @@ export class Store {
 
   private apply(number: number, event: Event) {
     switch (event.kind) {
+      case "imageReady":
+        break;
       case "added":
+        this.searchRevision = number;
         this.timeline.add(event.messages, number);
         this.forgetFinishedProgress(event.messages);
         this.refreshViewing(event.messages);
         break;
       case "changed":
+        this.searchRevision = number;
         this.timeline.change(event.messages, number);
         this.forgetFinishedProgress(event.messages);
         this.refreshViewing(event.messages);
         break;
       case "expired":
+        for (const id of event.ids) this.ocrErrors.delete(id);
         this.timeline.expire(event.ids, number);
         for (const listener of this.expiryListeners) listener(event.ids);
         this.selection = within(this.selection, this.order());
@@ -412,6 +425,61 @@ export class Store {
   }
 
   /** Sends to the open conversation, or to `to`; the recipient is fixed when the call is made. */
+  readonly recognizing = new Set<string>();
+  readonly ocrErrors = new Map<string, string>();
+
+  async recognize(id: string) {
+    if (this.recognizing.has(id)) return;
+    this.recognizing.add(id);
+    this.ocrErrors.delete(id);
+    this.changed();
+    try {
+      await this.host.commands.recognizeImage(id);
+    } catch (error) {
+      this.ocrErrors.set(id, userText(error));
+    } finally {
+      this.recognizing.delete(id);
+      this.changed();
+    }
+  }
+
+  private readonly drafts = new Map<string, string>();
+  private readonly sendingDrafts = new Set<string>();
+
+  get draft() { return this.drafts.get(conversationKey(this.conversation)) ?? ""; }
+  get sendingDraft() { return this.sendingDrafts.has(conversationKey(this.conversation)); }
+
+  // A controlled field needs its new value synchronously, without redrawing the whole timeline.
+  private readonly draftListeners = new Set<() => void>();
+  subscribeDraft = (listener: () => void) => {
+    this.draftListeners.add(listener);
+    return () => { this.draftListeners.delete(listener); };
+  };
+  getDraft = () => this.draft;
+
+  setDraft(text: string) {
+    const key = conversationKey(this.conversation);
+    if (text) this.drafts.set(key, text);
+    else this.drafts.delete(key);
+    for (const listener of this.draftListeners) listener();
+  }
+
+  async sendDraft() {
+    const to = this.conversation;
+    const key = conversationKey(to);
+    const draft = this.draft;
+    if (!draft.trim() || this.sendingDraft) return;
+    this.sendingDrafts.add(key);
+    this.changed();
+    try {
+      await this.sendText(draft.trim(), to);
+      if (this.drafts.get(key) === draft) this.drafts.delete(key);
+    } finally {
+      this.sendingDrafts.delete(key);
+      this.changed();
+    }
+  }
+
   async sendText(text: string, to: Conversation = this.conversation) {
     this.place(await this.host.commands.sendText(text, recipientOf(to)));
   }
@@ -515,6 +583,18 @@ export class Store {
     this.endDrag();
     if (sameConversation(target, open)) return;
     await this.sendOn(ids, target);
+  }
+
+  draggingOut = false;
+
+  async dragFile(id: string) {
+    if (this.draggingOut) return;
+    this.draggingOut = true;
+    try {
+      await this.host.commands.dragFile(id);
+    } finally {
+      this.draggingOut = false;
+    }
   }
 
   /** Onto a sidebar entry, or anywhere else for the open conversation. */
@@ -654,8 +734,8 @@ export class Store {
     return this.host.commands.openFolder();
   }
 
-  openFile(path: string) {
-    return this.host.commands.openFile(path);
+  openFile(message: string) {
+    return this.host.commands.openFile(message);
   }
 
   reveal(path: string) {

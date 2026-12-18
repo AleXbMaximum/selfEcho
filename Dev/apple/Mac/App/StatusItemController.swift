@@ -36,7 +36,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         capture.show(delegate.model.shortcuts[.captureScreenshot])
         capture.isEnabled = ready
         menu.addItem(capture)
-        let send = MainMenu.item("Send clipboard", #selector(AppDelegate.sendClipboardToAll), "", delegate)
+        let send = MainMenu.item("Send clipboard to everyone", #selector(AppDelegate.sendClipboardToAll), "", delegate)
         send.isEnabled = ready
         menu.addItem(send)
         let folder = MainMenu.item("Open folder", #selector(AppDelegate.openFolder), "", delegate)

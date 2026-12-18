@@ -163,8 +163,7 @@ fn local_file(core: &SelfEcho, id: String, range: Option<&str>) -> Response<Vec<
     response.body(bytes).expect("a response with valid headers")
 }
 
-/// What a message has for a reader of its file on this device: the viewer here, and text
-/// recognition.
+/// What the viewer, clipboard and text recognition can read on this device.
 pub enum MessageFile {
     Here {
         path: PathBuf,
@@ -185,6 +184,51 @@ pub fn message_file(core: &SelfEcho, id: String) -> Result<MessageFile, SelfEcho
             _ => MessageFile::Away { kind: file.kind },
         },
     })
+}
+
+impl MessageFile {
+    pub fn local_path(self) -> Result<PathBuf, String> {
+        match self {
+            Self::Here { path, .. } => Ok(path),
+            Self::Away { .. } => Err("Get the file on this device first.".into()),
+            Self::Text => Err("That message has no file.".into()),
+        }
+    }
+
+    pub fn image_path(self) -> Result<PathBuf, String> {
+        match self {
+            Self::Here { path, kind: FileKind::Image } => Ok(path),
+            Self::Away { kind: FileKind::Image } => {
+                Err("Get the image on this device first.".into())
+            }
+            _ => Err("That message is not an image.".into()),
+        }
+    }
+}
+
+/// The original pixels, upright, for the clipboard and OCR.
+pub fn read_image(path: &Path) -> Result<image::RgbaImage, String> {
+    use image::{DynamicImage, ImageDecoder};
+    const MAX_DECODED_BYTES: u64 = 512 * 1024 * 1024;
+    let reader = image::ImageReader::open(path)
+        .map_err(|e| format!("Could not open image: {e}"))?
+        .with_guessed_format()
+        .map_err(|e| format!("Could not read image format: {e}"))?;
+    let mut decoder = reader.into_decoder().map_err(|e| format!("Could not decode image: {e}"))?;
+    let (width, height) = decoder.dimensions();
+    // A grayscale source can grow fourfold when converted to clipboard or OCR pixels.
+    if decoder.total_bytes() > MAX_DECODED_BYTES
+        || u64::from(width) * u64::from(height) > MAX_DECODED_BYTES / 4
+    {
+        return Err(format!("The image is too large to decode ({width} × {height} pixels)."));
+    }
+    let orientation = decoder
+        .orientation()
+        .map_err(|e| format!("Could not read which way the image is turned: {e}"))?;
+    let mut image = DynamicImage::from_decoder(decoder)
+        .map_err(|e| format!("Could not decode image pixels: {e}"))?;
+    image.apply_orientation(orientation);
+    Ok(image.into_rgba8())
 }
 
 /// Bytes `start..start + len` of the file, and whether that answers a range.
@@ -296,6 +340,36 @@ fn picture_type(bytes: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copying_needs_the_original_on_this_device() {
+        for (kind, image) in [
+            (FileKind::Image, true),
+            (FileKind::Video, false),
+            (FileKind::Pdf, false),
+            (FileKind::Other, false),
+        ] {
+            let path = PathBuf::from("original");
+            let here = || MessageFile::Here { path: path.clone(), kind };
+            assert_eq!(here().local_path(), Ok(path.clone()));
+            assert_eq!(here().image_path().is_ok(), image);
+            assert!(MessageFile::Away { kind }.local_path().is_err());
+            assert!(MessageFile::Away { kind }.image_path().is_err());
+        }
+        assert!(MessageFile::Text.local_path().is_err());
+        assert!(MessageFile::Text.image_path().is_err());
+    }
+
+    #[test]
+    fn clipboard_pixels_keep_the_original_size_and_alpha() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("image.png");
+        let pixels = image::RgbaImage::from_pixel(900, 27, image::Rgba([22, 11, 33, 44]));
+        pixels.save(&path).unwrap();
+        assert_eq!(read_image(&path).unwrap(), pixels);
+        std::fs::write(&path, b"no image").unwrap();
+        assert!(read_image(&path).is_err());
+    }
 
     #[test]
     fn only_previews_and_files_of_messages_are_served() {

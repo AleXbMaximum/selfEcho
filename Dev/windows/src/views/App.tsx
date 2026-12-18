@@ -9,6 +9,7 @@ import { Icon } from "./controls/Icon";
 import { InfoBar, Spinner } from "./controls/controls";
 import { entryAt } from "./frame/dropPlace";
 import { Header, searchFieldId } from "./frame/Header";
+import { selectionCopy } from "./messages/copy";
 import { entryShortcuts, Sidebar } from "./frame/Sidebar";
 import { AddDevicePage } from "./pairing/AddDevicePage";
 import { SearchPage } from "./search/SearchPage";
@@ -112,7 +113,10 @@ function DropOverlay() {
     <div className="drop" aria-hidden="true">
       <span className="drop-label">
         <Icon name="drop" size={20} />
-        Send to {recipientName(store.conversation, store.devices)}
+        <span>
+          Send to {recipientName(store.conversation, store.devices)}
+          {store.conversation.kind === "with" && " · " + store.conversation.device.slice(0, 8)}
+        </span>
       </span>
     </div>
   );
@@ -125,8 +129,18 @@ function useShortcuts(store: Store) {
         store.clearSelection();
         return;
       }
-      if (!e.ctrlKey || e.altKey || e.metaKey) return;
+      if (!e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || e.isComposing) return;
+      if (document.querySelector("dialog[open], [role=menu]")) return;
       const key = e.key.toLowerCase();
+      if (key === "c" && !e.shiftKey && store.page === "chat" && !store.search.trim()) {
+        if (window.getSelection()?.toString()) return;
+        if (e.target instanceof Element && e.target.closest("input, textarea, [contenteditable]")) return;
+        const action = selectionCopy(store);
+        if (!action) return;
+        e.preventDefault();
+        action.copy().catch((error: unknown) => store.report(userText(error)));
+        return;
+      }
       const digit = Number(key);
       if (key === "f") {
         e.preventDefault();
@@ -154,6 +168,7 @@ function useFileDrops(store: Store) {
     let gone = false;
     store.host
       .onDrag((drag) => {
+        if (store.draggingOut) return;
         if (drag.kind === "leave") return store.endDrag();
         const place = entryAt(drag.at.x, drag.at.y);
         if (place.kind === "thisDevice") return store.endDrag();

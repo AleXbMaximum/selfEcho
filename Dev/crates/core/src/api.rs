@@ -389,6 +389,8 @@ pub enum Event {
     Added { messages: Vec<Message> },
     /// Anything about these changed: delivery, the file's state, its text, the kept mark.
     Changed { messages: Vec<Message> },
+    /// A received original became available without text. The local OCR preference applies.
+    ImageReady { id: String },
     /// Gone from every view: expired, or recalled by any device.
     Expired { ids: Vec<String> },
     /// Read `devices` again.
@@ -656,6 +658,11 @@ impl SelfEcho {
     /// The same from the text of a scanned QR code.
     pub fn join_link(&self, link: String) -> Result<Device> {
         self.engine.join_link(&link)
+    }
+
+    /// Visible, unkept messages already older than the proposed retention period.
+    pub fn expiring_count(&self, days: u32) -> Result<u64> {
+        self.engine.expiring_count(days)
     }
 
     pub fn settings(&self) -> Result<DeviceSettings> {

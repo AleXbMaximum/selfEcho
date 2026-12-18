@@ -153,24 +153,70 @@ final class ScreenshotCoordinator {
         }
     }
 
+    private var queuedImages: [String] = []
+    private var readingImages = false
+
+    private func automaticOCR(pasted: Bool) -> Bool {
+        let settings = model.screenshotSettings
+        return pasted ? settings.autoOcrPastedImages : settings.autoOcrReceivedImages
+    }
+
+    /// Decode one full-size original at a time, even for a large batch of photos.
+    func queueImage(_ id: String, pasted: Bool) {
+        guard automaticOCR(pasted: pasted), let store = model.store,
+              store.recognizing.insert(id).inserted else { return }
+        store.recognitionErrors[id] = nil
+        queuedImages.append(id)
+        guard !readingImages else { return }
+        readingImages = true
+        Task(priority: .utility) {
+            defer { readingImages = false }
+            while !queuedImages.isEmpty {
+                let next = queuedImages.removeFirst()
+                defer { store.recognizing.remove(next) }
+                do {
+                    guard let path = try await self.unreadPath(next, in: store),
+                          let result = try await VisionRecognizer.recognize(.file(URL(filePath: path))),
+                          try await self.unreadPath(next, in: store) == path else { continue }
+                    try await Self.keep(result, for: next, in: store)
+                } catch SelfEchoError.NotFound {
+                    continue
+                } catch {
+                    store.recognitionErrors[next] = userMessage(for: error)
+                }
+            }
+        }
+    }
+
+    /// Another device may have supplied the text while this Mac was recognizing it.
+    private func unreadPath(_ id: String, in store: SelfEchoStore) async throws -> String? {
+        let message = try await store.message(id)
+        guard automaticOCR(pasted: message.isMine),
+              case .file(let file) = message.content, file.image?.recognized.isEmpty == true,
+              case .yes(let path) = file.here else { return nil }
+        return path
+    }
+
     /// Finds the text in an image message a person chose.
     func recognize(_ message: Message) {
         guard let store = model.store, case .file(let file) = message.content, file.image != nil else { return }
-        guard case .yes(let path) = file.here else {
-            store.report("\(file.name) is not on this Mac yet, so its text cannot be found.")
-            return
-        }
-        guard model.recognizing.insert(message.id).inserted else { return }
+        guard store.recognizing.insert(message.id).inserted else { return }
+        store.recognitionErrors[message.id] = nil
         Task {
-            defer { model.recognizing.remove(message.id) }
+            defer { store.recognizing.remove(message.id) }
             do {
+                let current = try await store.message(message.id)
+                guard case .file(let local) = current.content, case .yes(let path) = local.here else {
+                    store.recognitionErrors[message.id] = "Get \(file.name) on this Mac before recognizing text."
+                    return
+                }
                 guard let result = try await VisionRecognizer.recognize(.file(URL(filePath: path))) else {
-                    store.report("No text was found in \(file.name).")
+                    store.recognitionErrors[message.id] = "No text was found in \(file.name)."
                     return
                 }
                 try await Self.keep(result, for: message.id, in: store)
             } catch {
-                store.report(userMessage(for: error))
+                store.recognitionErrors[message.id] = userMessage(for: error)
             }
         }
     }
@@ -178,9 +224,9 @@ final class ScreenshotCoordinator {
     /// Finds the text in an image just sent, as the screenshot settings ask. An image without
     /// text is not worth a word.
     func recognizeInBackground(_ messageID: String, from source: OCRSource) {
-        guard let store = model.store, model.recognizing.insert(messageID).inserted else { return }
+        guard let store = model.store, store.recognizing.insert(messageID).inserted else { return }
         Task(priority: .utility) {
-            defer { model.recognizing.remove(messageID) }
+            defer { store.recognizing.remove(messageID) }
             do {
                 guard let result = try await VisionRecognizer.recognize(source) else { return }
                 try await Self.keep(result, for: messageID, in: store)
