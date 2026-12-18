@@ -9,7 +9,7 @@ const maxFieldHeight = 140;
 
 /**
  * The message field for the open conversation: Enter sends, Shift+Enter starts a line, a paste of
- * files or an image asks before sending. Each conversation keeps its own unsent text.
+ * files or an image sends immediately. Each conversation keeps its own unsent text.
  */
 export function Composer() {
   const store = useStore();

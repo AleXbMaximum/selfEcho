@@ -195,14 +195,13 @@ pub async fn send_files(
 #[tauri::command]
 #[specta::specta]
 pub async fn send_clipboard(
-    app: AppHandle,
     shared: State<'_, Shared>,
     to: Option<String>,
 ) -> Answer<Vec<AsOf<Message>>> {
     let last = shared.inner().clone();
     blocking(&shared, move |core| {
         let leave = crate::sending::Text::Leave;
-        crate::sending::send_clipboard(&app, &core, &last, leave, to.as_deref())
+        crate::sending::send_clipboard(&core, &last, leave, to.as_deref())
     })
     .await
 }

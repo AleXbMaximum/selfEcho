@@ -649,8 +649,12 @@ export class Store {
   }
 
   async removeDevice(id: string) {
-    await this.host.commands.removeDevice(id);
-    await this.refreshDevices();
+    try {
+      await this.host.commands.removeDevice(id);
+      await this.refreshDevices();
+    } catch (error) {
+      this.report(userText(error));
+    }
   }
 
   async invite() {

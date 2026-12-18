@@ -369,17 +369,8 @@ pub(crate) fn send_dropped(app: &AppHandle, paths: Vec<String>) {
     run(app, |app| async move {
         let shared = app.state::<Shared>().inner().clone();
         let core = device::core(&shared)?;
-        crate::background(move || {
-            if crate::files::confirm_send(
-                &app,
-                &format!("{} dropped file(s)", paths.len()),
-                "everyone",
-            ) {
-                crate::sending::send_files(&core, &shared, paths, None)?;
-            }
-            Ok::<_, String>(())
-        })
-        .await??;
+        crate::background(move || crate::sending::send_files(&core, &shared, paths, None))
+            .await??;
         Ok(())
     });
 }
@@ -391,10 +382,9 @@ pub(crate) fn shortcut(app: &AppHandle, id: &str) {
         SEND_CLIPBOARD => run(app, |app| async move {
             let shared = app.state::<Shared>().inner().clone();
             let core = device::core(&shared)?;
-            let handle = app.clone();
             crate::background(move || {
                 let send = crate::sending::Text::Send;
-                crate::sending::send_clipboard(&handle, &core, &shared, send, None)
+                crate::sending::send_clipboard(&core, &shared, send, None)
             })
             .await??;
             Ok(())

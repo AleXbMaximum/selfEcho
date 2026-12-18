@@ -69,40 +69,25 @@ describe("removing a device", () => {
     expect(menus).toHaveLength(2);
     expect(menus[0]!.title).toContain("Device ID def56789");
     expect(menus[1]!.title).toContain("Device ID abc01234");
-    const ask = () => {
-      const item = document.querySelector<HTMLButtonElement>('[role="menuitem"].is-danger')!;
-      expect(item.textContent).toBe("Remove device…");
-      flushSync(() => item.click());
-      return container.querySelector<HTMLDialogElement>("dialog")!;
-    };
-    flushSync(() => menus[0]!.click());
-    const first = ask();
-    expect(first.textContent).toContain(`Online · ${live.ip}\nDevice ID def56789`);
-    expect(document.activeElement?.textContent).toBe("Cancel");
-    flushSync(() => first.querySelector<HTMLButtonElement>("[data-autofocus]")!.click());
-    expect(container.querySelector("dialog")).toBeNull();
-    expect(remove).not.toHaveBeenCalled();
-
     store.open(withDevice(away.id));
     flushSync(() => addresses[2]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
-    const second = ask();
-    expect(second.textContent).toContain(`Away, 2 to catch up · Last IP ${away.ip}\nDevice ID abc01234`);
-    expect(remove).not.toHaveBeenCalled();
-    second.querySelector<HTMLButtonElement>(".danger-fill")!.click();
+    const item = document.querySelector<HTMLButtonElement>('[role="menuitem"].is-danger')!;
+    expect(item.textContent).toContain("abc01234");
+    flushSync(() => item.click());
+    expect(container.querySelector("dialog")).toBeNull();
     await vi.waitFor(() => expect(store.conversation).toEqual(everyone));
     expect(remove).toHaveBeenCalledExactlyOnceWith(away.id);
     expect(store.otherDevices).toEqual([live]);
   });
 
-  it("dismisses the confirmation if another device has already removed this peer", async () => {
+  it("dismisses the open menu if another device already removed this peer", async () => {
     const { store, container } = await sidebarWith([peer]);
     const remove = vi.spyOn(store.host.commands, "removeDevice");
     flushSync(() => container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
-    flushSync(() => document.querySelector<HTMLButtonElement>('[role="menuitem"].is-danger')!.click());
-    expect(container.querySelector("dialog")).not.toBeNull();
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
     vi.spyOn(store.host.commands, "devices").mockResolvedValue([local]);
     await store.refreshDevices();
-    await vi.waitFor(() => expect(container.querySelector("dialog")).toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
     expect(remove).not.toHaveBeenCalled();
   });
 
@@ -112,7 +97,7 @@ describe("removing a device", () => {
     vi.spyOn(store.host.commands, "removeDevice").mockRejectedValueOnce(failure);
     flushSync(() => container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
     flushSync(() => document.querySelector<HTMLButtonElement>('[role="menuitem"].is-danger')!.click());
-    container.querySelector<HTMLButtonElement>("dialog .danger-fill")!.click();
+    expect(container.querySelector("dialog")).toBeNull();
     await vi.waitFor(() => expect(store.problems[0]?.text).toBe(failure));
     expect(store.otherDevices).toEqual([peer]);
   });

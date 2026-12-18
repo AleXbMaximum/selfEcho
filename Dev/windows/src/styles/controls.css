@@ -46,14 +46,6 @@
 .button.danger {
   color: var(--danger);
 }
-.button.danger-fill {
-  background: var(--danger);
-  color: var(--on-danger);
-}
-.button.danger-fill:hover {
-  background: var(--danger-hover);
-}
-
 .icon-button {
   flex: none;
   display: inline-flex;
@@ -291,34 +283,6 @@
   background: var(--scrim);
 }
 
-.confirm {
-  width: min(440px, calc(100vw - 48px));
-}
-.confirm-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-6);
-}
-.confirm-body h2 {
-  font-family: var(--font-display);
-  font-size: var(--text-subtitle);
-  line-height: var(--line-subtitle);
-  font-weight: var(--weight-strong);
-  overflow-wrap: anywhere;
-}
-.confirm-buttons {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-  padding: var(--space-6);
-  border-top: 1px solid var(--stroke-divider);
-  background: var(--surface-window);
-}
-.confirm-buttons .button {
-  min-width: 120px;
-}
-
 .empty {
   display: flex;
   flex-direction: column;
@@ -441,6 +405,10 @@
 }
 .menu-item:focus-visible {
   outline-offset: -2px;
+}
+.menu-item.is-danger .menu-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .menu-label {
   flex: 1;

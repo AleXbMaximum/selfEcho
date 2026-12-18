@@ -5,7 +5,6 @@ import { deviceDetails, deviceIP, deviceStatus } from "../../model/format";
 import type { PageId } from "../../model/store";
 import { Icon, type IconName, PlatformIcon } from "../controls/Icon";
 import { InlineError, Menu } from "../controls/controls";
-import { RemoveDeviceDialog } from "../pairing/RemoveDeviceDialog";
 import { useAttempt, useStore } from "../useStore";
 
 /** Ctrl and a digit open the entries in order: Ctrl+1 is All, Ctrl+2 the first peer. */
@@ -53,7 +52,6 @@ function Entry({ conversation, device, position }: { conversation: Conversation;
   const store = useStore();
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const tries = useAttempt();
-  const [removing, setRemoving] = useState(false);
   const open = store.page === "chat" && store.search.trim() === "" && sameConversation(store.conversation, conversation);
   const dragging = store.dragging !== null;
   const takes = dragging && store.takesDrop(conversation);
@@ -102,13 +100,17 @@ function Entry({ conversation, device, position }: { conversation: Conversation;
               ...(device.ip ? [{ label: device.online ? "Copy IP address" : "Copy last IP address", run: () => tries.attempt(() => store.copy(device.ip!)) }] : []),
               { label: "Copy device ID", run: () => tries.attempt(() => store.copy(device.id)) },
             ] },
-            { items: [{ label: "Remove device…", danger: true, run: () => setRemoving(true) }] },
+            { items: [{
+              label: `Remove from group · ${device.id.slice(0, 8)}`,
+              description: `${device.name} will stop syncing. Existing messages and files stay.`,
+              danger: true,
+              run: () => void store.removeDevice(device.id),
+            }] },
           ]}
           onClose={() => setMenuAt(null)}
         />
       )}
       <InlineError text={tries.error} />
-      {device && removing && <RemoveDeviceDialog device={device} onClose={() => setRemoving(false)} />}
     </li>
   );
 }

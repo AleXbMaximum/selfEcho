@@ -240,7 +240,42 @@ it("reserves selecting bubble text for copy and lets the grip start forwarding",
   }
 });
 
-it("uses a preview and an explicit choice before shortening message retention", async () => {
+it("sends pasted attachments once to the current chat without disturbing the draft or intercepting text", async () => {
+  const { store, container } = await windowWith([]);
+  const send = vi.spyOn(store.host.commands, "sendClipboard").mockResolvedValue([]);
+  for (const target of [null, "peer"]) {
+    if (target) store.open({ kind: "with", device: target });
+    await vi.waitFor(() => expect(container.querySelector("textarea")?.value).toBe(""));
+    const field = container.querySelector("textarea")!;
+    typeInto(field, "Keep this draft");
+    for (const kind of ["image", "files", "text"]) {
+      send.mockClear();
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      const types = kind === "files" ? ["Files"] : ["text/plain"];
+      const items = kind === "image" ? [{ kind: "file", type: "image/png" }] : [];
+      Object.defineProperty(event, "clipboardData", { value: { types, items } });
+      flushSync(() => field.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(kind !== "text");
+      if (kind === "text") expect(send).not.toHaveBeenCalled();
+      else expect(send).toHaveBeenCalledExactlyOnceWith(target);
+      expect(store.draft).toBe("Keep this draft");
+      expect(container.querySelector("dialog")).toBeNull();
+    }
+  }
+});
+
+it("recalls the selected messages immediately in chat order", async () => {
+  const { store, container } = await windowWith([photo(local), notes]);
+  const recall = vi.spyOn(store.host.commands, "recall").mockResolvedValue(null);
+  for (const id of ["notes", "photo"]) store.select(id, { toggle: true, range: false });
+  const item = rightClick(container.querySelector(".file-card")!).find((i) => i.textContent?.startsWith("Recall"));
+  expect(item?.textContent).toContain("2 messages from all devices");
+  flushSync(() => item!.click());
+  expect(container.querySelector("dialog")).toBeNull();
+  await vi.waitFor(() => expect(recall.mock.calls).toEqual([["photo"], ["notes"]]));
+});
+
+it("shows expiry counts in the choices and applies the selected retention immediately", async () => {
   const { store, container } = await windowWith([]);
   store.settings = { ...(await store.host.commands.settings()), messageDays: 365 };
   const preview = vi.spyOn(store.host.commands, "expiringCount").mockResolvedValue(12);
@@ -248,16 +283,15 @@ it("uses a preview and an explicit choice before shortening message retention", 
   store.go("settings");
   const picker = () => container.querySelector<HTMLSelectElement>('[aria-label="Keep messages for"]');
   await vi.waitFor(() => expect(picker()).not.toBeNull());
-  for (const button of ["[data-autofocus]", ".danger-fill"]) {
-    flushSync(() => {
-      picker()!.value = "30";
-      picker()!.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await vi.waitFor(() => expect(container.querySelector("dialog")?.textContent).toContain("12 messages"));
-    expect(preview).toHaveBeenCalledWith(30);
-    expect(apply).not.toHaveBeenCalled();
-    flushSync(() => container.querySelector<HTMLButtonElement>("dialog " + button)!.click());
-  }
+  await vi.waitFor(() => expect(picker()?.querySelector('[value="30"]')?.textContent).toContain("12 expire here"));
+  expect(preview).toHaveBeenCalledWith(30);
+  expect(preview).not.toHaveBeenCalledWith(365);
+  expect(apply).not.toHaveBeenCalled();
+  flushSync(() => {
+    picker()!.value = "30";
+    picker()!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(container.querySelector("dialog")).toBeNull();
   expect(apply).toHaveBeenCalledExactlyOnceWith({ messageDays: 30 });
 });
 

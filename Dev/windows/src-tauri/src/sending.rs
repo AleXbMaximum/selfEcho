@@ -6,7 +6,6 @@ use image::codecs::png::PngEncoder;
 use image::{DynamicImage, RgbaImage};
 use selfecho_core::api::{FilePreview, Message, SelfEcho};
 use std::path::Path;
-use tauri::AppHandle;
 
 /// `to` is the one device a direct message goes to, `None` for everyone.
 pub fn send_files(
@@ -61,38 +60,15 @@ pub enum Text {
 /// Files copied in Explorer, otherwise an image, which goes into the folder as a PNG, otherwise
 /// text when `text` says so.
 pub fn send_clipboard(
-    app: &AppHandle,
     core: &SelfEcho,
     shared: &Shared,
     text: Text,
     to: Option<&str>,
 ) -> Result<Vec<AsOf<Message>>, String> {
-    let confirm = |what: &str| -> Result<bool, String> {
-        if matches!(text, Text::Send) {
-            return Ok(true);
-        }
-        let recipient = match to {
-            None => "everyone".to_string(),
-            Some(id) => {
-                let device = core
-                    .devices()
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .find(|d| d.id == id)
-                    .ok_or("That device is no longer in the group.")?;
-                format!("{} · {:.8}", device.name, device.id)
-            }
-        };
-        Ok(crate::files::confirm_send(app, what, &recipient))
-    };
     let mut clipboard = arboard::Clipboard::new().map_err(clipboard_error)?;
     match clipboard.get().file_list() {
         Ok(files) if !files.is_empty() => {
-            let count = files.len();
             let paths = files.into_iter().map(crate::launch::text).collect::<Result<_, _>>()?;
-            if !confirm(&format!("{count} pasted file(s)"))? {
-                return Ok(Vec::new());
-            }
             return share_files(core, shared, paths, to, |message| {
                 if matches!(&message.content, selfecho_core::api::Content::File { file } if file.image.is_some())
                 {
@@ -113,9 +89,6 @@ pub fn send_clipboard(
         }
         Err(e) => return Err(clipboard_error(e)),
     };
-    if !confirm("the pasted image")? {
-        return Ok(Vec::new());
-    }
     let too_large = || "The image on the clipboard is too large.".to_owned();
     let width = u32::try_from(pasted.width).map_err(|_| too_large())?;
     let height = u32::try_from(pasted.height).map_err(|_| too_large())?;

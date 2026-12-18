@@ -83,8 +83,6 @@
   --accent-soft: rgba(0, 95, 184, 0.1);
 
   --danger: #c42b1c;
-  --danger-hover: #b0281a;
-  --on-danger: #ffffff;
   --caution: #9d5d00;
   --success: #0f7b0f;
   --neutral-dot: #8a8a8a;
@@ -144,8 +142,6 @@
     --accent-soft: rgba(96, 205, 255, 0.14);
 
     --danger: #ff99a4;
-    --danger-hover: #ffadb6;
-    --on-danger: #000000;
     --caution: #fce100;
     --success: #6ccb5f;
     --neutral-dot: #9a9a9a;

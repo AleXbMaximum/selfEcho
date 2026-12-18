@@ -1,13 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { DeviceSettings } from "../../bindings";
-import { counted, moment, platformName, size } from "../../model/format";
-import { Dialog, FileName, InlineError, ProgressBar, Select } from "../controls/controls";
+import { moment, platformName, size } from "../../model/format";
+import { userText } from "../../model/userText";
+import { FileName, InlineError, ProgressBar, Select } from "../controls/controls";
 import { useAttempt, useStore } from "../useStore";
 import { choices, chosen, none } from "./choices";
 import { Row } from "./Row";
 import { useSettingsChange } from "./useSettingsChange";
 
 const gigabyte = 1_000_000_000;
+const retentionDays = [30, 90, 180, 365, 730];
 
 function messageDays(days: number) {
   switch (days) {
@@ -30,21 +32,26 @@ function messageDays(days: number) {
 export function CleanupSection({ settings }: { settings: DeviceSettings }) {
   const store = useStore();
   const settingsChange = useSettingsChange(settings);
-  const [preview, setPreview] = useState<{ days: number; count: number } | null>(null);
-  const [checking, setChecking] = useState(false);
-  const reviewRetention = (days: number | null) => {
-    if (days === null || (settings.messageDays !== null && days >= settings.messageDays)) {
-      void settingsChange.change("messageDays", { messageDays: days });
-      return;
-    }
-    setChecking(true);
-    void settingsChange.attempt("messageDays", async () => {
-      try {
-        setPreview({ days, count: await store.host.commands.expiringCount(days) });
-      } finally {
-        setChecking(false);
-      }
-    });
+  const [expiring, setExpiring] = useState<ReadonlyMap<number, number>>(new Map());
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const current = settings.messageDays;
+  useEffect(() => {
+    let active = true;
+    setExpiring(new Map());
+    setPreviewError(null);
+    const shorter = retentionDays.filter((days) => current === null || days < current);
+    void Promise.all(shorter.map(async (days) => [days, await store.host.commands.expiringCount(days)] as const))
+      .then(
+        (counts) => { if (active) setExpiring(new Map(counts)); },
+        (error: unknown) => { if (active) setPreviewError(userText(error)); },
+      );
+    return () => { active = false; };
+  }, [store, current]);
+
+  const retentionLabel = (days: number) => {
+    const count = expiring.get(days);
+    if (count === undefined || (current !== null && days >= current)) return messageDays(days);
+    return `${messageDays(days)} · ${count} ${count === 1 ? "expires" : "expire"} here`;
   };
   const [reviewing, setReviewing] = useState(false);
   const totals = store.totals;
@@ -86,33 +93,16 @@ export function CleanupSection({ settings }: { settings: DeviceSettings }) {
       </Row>
       <Row
         title="Keep messages for"
-        description="The same on every device. Previews and text in images stay with the message."
-        error={settingsChange.errorOf("messageDays")}
+        description="Applies immediately on every device. Expired messages cannot be restored. Kept messages stay."
+        error={settingsChange.errorOf("messageDays") ?? previewError}
       >
         <Select
           label="Keep messages for"
           value={settings.messageDays === null ? none : String(settings.messageDays)}
-          choices={choices([30, 90, 180, 365, 730], settings.messageDays, messageDays, "Forever")}
-          disabled={checking}
-          onChange={(v) => reviewRetention(chosen(v))}
+          choices={choices(retentionDays, current, retentionLabel, "Forever")}
+          onChange={(v) => settingsChange.change("messageDays", { messageDays: chosen(v) })}
         />
       </Row>
-      {preview && (
-        <Dialog className="confirm" label="Shorten message history" onClose={() => setPreview(null)}>
-          <div className="confirm-body">
-            <h2>Shorten message history on every device?</h2>
-            <p>{counted(preview.count, "message", "messages")} visible here would expire now. Other devices may have different counts.
-              Kept messages stay. Expired messages cannot be restored.</p>
-          </div>
-          <div className="confirm-buttons">
-            <button type="button" className="button accent danger-fill" onClick={() => {
-              setPreview(null);
-              void settingsChange.change("messageDays", { messageDays: preview.days });
-            }}>Keep for {messageDays(preview.days)}</button>
-            <button type="button" className="button" data-autofocus onClick={() => setPreview(null)}>Cancel</button>
-          </div>
-        </Dialog>
-      )}
       <div className="row-group">
         <Row title="Recently removed" description={removedSummary}>
           <button

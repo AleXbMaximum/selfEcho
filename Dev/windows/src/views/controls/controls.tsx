@@ -245,6 +245,7 @@ export interface MenuItem {
   readonly key?: string;
   readonly label: string;
   readonly icon?: IconName;
+  readonly description?: string;
   /** An action that cannot be undone. */
   readonly danger?: boolean;
   readonly run: () => void;
@@ -360,6 +361,8 @@ export function Menu({
               type="button"
               role="menuitem"
               tabIndex={-1}
+              title={item.description}
+              aria-description={item.description}
               className={item.danger ? "menu-item is-danger" : "menu-item"}
               onClick={() => {
                 close.current();

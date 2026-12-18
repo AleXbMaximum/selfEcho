@@ -6,7 +6,7 @@ import { actionTitle, type FileAction, fileAction, fileStatus } from "../../mode
 import type { Store } from "../../model/store";
 import { pressMessage } from "../chat/messageDrag";
 import { Icon, type IconName } from "../controls/Icon";
-import { CopyButton, Dialog, FileName, InlineError, Menu, type MenuItem, type MenuSection } from "../controls/controls";
+import { CopyButton, FileName, InlineError, Menu, type MenuItem, type MenuSection } from "../controls/controls";
 import { type Attempts, useAttempt, useStore } from "../useStore";
 import { copyActions, copyMenu, fileMenu, imageTextMenu, selectionCopy } from "./copy";
 import { ArrivingBar, FileActionButton, KeepButton, OcrCopyButtons, perform, Preview } from "./fileParts";
@@ -30,7 +30,6 @@ export function MessageView({ message, found }: { message: Message; found?: bool
   const store = useStore();
   const tries = useAttempt();
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
-  const [recalling, setRecalling] = useState<readonly string[] | null>(null);
   const content = message.content;
   const dragStart = useRef<{ x: number; y: number } | null>(null);
   const primary = copyActions(store, message)[0];
@@ -130,10 +129,9 @@ export function MessageView({ message, found }: { message: Message; found?: bool
         {store.recognizing.has(message.id) && <span role="status">Recognizing text…</span>}
         <InlineError text={store.ocrErrors.get(message.id) ?? tries.error} />
         {menuAt && (
-          <Menu at={menuAt} label="Message" sections={messageMenu(store, message, tries, setRecalling)} onClose={() => setMenuAt(null)} />
+          <Menu at={menuAt} label="Message" sections={messageMenu(store, message, tries)} onClose={() => setMenuAt(null)} />
         )}
       </div>
-      {recalling && <RecallDialog ids={recalling} onClose={() => setRecalling(null)} />}
     </>
   );
 }
@@ -143,7 +141,6 @@ function messageMenu(
   store: Store,
   message: Message,
   tries: Attempts,
-  askRecall: (ids: readonly string[]) => void,
 ): MenuSection[] {
   const ids = store.carried(message.id);
   const multiple = ids.length > 1 && selectionCopy(store);
@@ -175,47 +172,14 @@ function messageMenu(
   if (sendTo) sections.push(sendTo);
   sections.push({
     items: [{
-      label: ids.length > 1 ? "Recall " + counted(ids.length, "message", "messages") : "Recall",
+      label: `Recall ${counted(ids.length, "message", "messages")} from all devices`,
+      description: "This permanently removes the messages and any unchanged copies selfEcho saved that are no longer shared.",
       icon: "recall",
       danger: true,
-      run: () => askRecall(ids),
+      run: () => void store.recall(ids),
     }],
   });
   return sections;
-}
-
-/** Recalling removes the messages from every device, which nothing undoes, so it asks first. */
-function RecallDialog({ ids, onClose }: { ids: readonly string[]; onClose: () => void }) {
-  const store = useStore();
-  const what = counted(ids.length, "message", "messages");
-  return (
-    <Dialog label={`Recall ${what}?`} className="confirm" onClose={onClose}>
-      <div className="confirm-body">
-        <h2>Recall {what} from every device?</h2>
-        <p>
-          {ids.length > 1
-            ? "Every device deletes them, along with any copies selfEcho saved of their files."
-            : "Every device deletes it, along with any copy selfEcho saved of its file."}{" "}
-          This cannot be undone.
-        </p>
-      </div>
-      <div className="confirm-buttons">
-        <button
-          type="button"
-          className="button accent danger-fill"
-          onClick={() => {
-            onClose();
-            void store.recall(ids);
-          }}
-        >
-          Recall
-        </button>
-        <button type="button" className="button" data-autofocus onClick={onClose}>
-          Cancel
-        </button>
-      </div>
-    </Dialog>
-  );
 }
 
 /** Everyone and each other device but the open conversation; `null` when there is nowhere else. */

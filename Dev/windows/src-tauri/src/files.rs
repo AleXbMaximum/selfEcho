@@ -159,21 +159,6 @@ pub fn drag_file(_: &AppHandle, _: PathBuf) -> Result<(), String> {
     Err("Dragging to Explorer requires Windows.".into())
 }
 
-pub fn confirm_send(app: &AppHandle, what: &str, recipient: &str) -> bool {
-    use tauri_plugin_dialog::MessageDialogButtons;
-    let mut question = app
-        .dialog()
-        .message(format!(
-            "Send {what} to {recipient} now? Your typed draft stays in the conversation."
-        ))
-        .title("Send attachment")
-        .buttons(MessageDialogButtons::OkCancelCustom("Send".into(), "Cancel".into()));
-    if let Some(window) = app.get_webview_window(MAIN) {
-        question = question.parent(&window);
-    }
-    question.blocking_show()
-}
-
 pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
     if paths.is_empty() {
         return Err("Choose a file to copy.".into());

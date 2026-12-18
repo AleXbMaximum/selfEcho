@@ -1,12 +1,10 @@
-import { useState } from "react";
 import type { Device } from "../../bindings";
 import { deviceDetails } from "../../model/format";
 import { PlatformIcon } from "../controls/Icon";
-import { RemoveDeviceDialog } from "../pairing/RemoveDeviceDialog";
 import { useStore } from "../useStore";
 
 function DeviceRow({ device }: { device: Device }) {
-  const [removing, setRemoving] = useState(false);
+  const store = useStore();
   return (
     <li className="row">
       <PlatformIcon platform={device.platform} size={20} />
@@ -19,11 +17,11 @@ function DeviceRow({ device }: { device: Device }) {
         className="button danger"
         aria-label={`Remove ${device.name}`}
         aria-description={deviceDetails(device)}
-        onClick={() => setRemoving(true)}
+        title="Stop syncing this device. Existing messages and files stay."
+        onClick={() => void store.removeDevice(device.id)}
       >
         Remove
       </button>
-      {removing && <RemoveDeviceDialog device={device} onClose={() => setRemoving(false)} />}
     </li>
   );
 }
