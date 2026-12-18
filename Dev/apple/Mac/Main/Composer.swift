@@ -233,6 +233,11 @@ final class ComposerTextView: NSTextView {
         }
     }
 
+    // AppKit validates Paste against these types before dispatching Command-V to a plain text view.
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        super.readablePasteboardTypes + [.png, .tiff]
+    }
+
     override func paste(_ sender: Any?) {
         switch Pasteboard.read(.general) {
         case .files(let urls): onPaste?(.files(urls))
