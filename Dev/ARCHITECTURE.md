@@ -3,9 +3,12 @@
 ## Layers
 
 ```text
-shells      apple/ (SwiftUI)        windows/ (Tauri v2, React)        crates/node (no window)
-               |  UniFFI (crates/ffi)      |  tauri-specta (feature tauri)  |
-interface   crates/core::api  --------------------------------------------
+shells      Apple SwiftUI               Windows WPF           crates/node
+                    |                      | private pipes        |
+                    | UniFFI               v                      |
+                    |              Rust host (native -> ipc)      |
+                    v                      v                      v
+interface   crates/core::api ------------------------------------------
 engine      crates/core::engine
 parts       store        folder        net        discovery
 vocabulary  model
@@ -15,13 +18,17 @@ An arrow only ever points down. The four parts do not know each other: `net` han
 
 ### Shells
 
-A shell shows what the core reports and passes on what the user does; rules live in the core. Each shell keeps a window in step the same way: a read carries the number of the last event the shell had passed on when it began (`AsOf`), and events arrive numbered, so a read never overwrites a newer event (`Timeline.swift` on Apple, `src/model/timeline.ts` on Windows).
+A shell shows what the core reports and passes on what the user does; rules live in the core. Each shell keeps a window in step the same way: a read carries the number of the last event the shell had passed on when it began (`AsOf`), and events arrive numbered, so a read never overwrites a newer event (`Timeline.swift` on Apple, `native/Timeline.cs` on Windows).
 
-On Windows the Rust host in `windows/src-tauri` owns the core, the notification-area icon, notifications and the network-change callbacks. Closing the window destroys its WebView, so only the host stays resident; previews reach the page through the `selfecho` URI scheme rather than inside messages. `src/bindings.ts` is generated from the host's commands and the core's `tauri` feature, which derives `serde` and `specta` for the API types.
+On macOS a transparent AppKit window hosts SwiftUI. One behind-window visual effect supplies the desktop blur. The split view, conversation and composer let that material through. Controls use system glass where available. Increased contrast or reduced transparency switches the window to a solid system background.
+
+On Windows the Tauri v2 host in `windows/src-tauri` owns the core, tray, notifications, launchers and network change callbacks. It starts an adjacent `selfEcho.Window.exe` on demand. The WPF window in `windows/native` uses Desktop Acrylic through DWM and a solid background when transparency is unavailable or disabled. Closing the window ends that process and leaves the host resident. The window exits when its host pipe closes.
+
+The window and `src-tauri/src/native.rs` exchange one UTF-8 JSON object per line over inherited standard streams. Request IDs match commands to replies while numbered events share the return pipe. The adapter calls the same functions in `ipc.rs` as the development interface. Never log frames. The Windows build compiles WPF with the .NET Framework compiler, bundles the companion and skips Vite and WebView installation. React remains available for browser demos and non-Windows development. Its generated `src/bindings.ts` comes from the Rust commands and the core's `tauri` feature.
 
 One person owns the group. A deliberate action in the interface runs once without a second approval step. Show the target and consequences on the control itself. Pairing, operating system permissions and the core's validation of incoming data still apply.
 
-Each desktop keeps its own shortcuts. The Mac offers the Dock, the menu bar and a screen edge. Windows offers the taskbar and a screen edge, with the notification area menu always available. At least one shortcut stays selected. The edge icon uses a native window cropped to half the icon until the pointer enters it, so the other half never covers a neighboring display. Dropping files on the edge sends them to everyone immediately. The menu bar and notification area commands explicitly send the clipboard to everyone. Pasting an attachment into the editor sends it immediately to the conversation that was open at paste time. Each conversation keeps its own draft in memory. Dragging the icon itself moves it freely until release, when it settles on the nearest edge. When the Windows chat window closes, a minimized native window keeps the selected taskbar shortcut available without keeping WebView2 alive.
+Each desktop keeps its own shortcuts. The Mac offers the Dock, the menu bar and a screen edge. Windows offers the taskbar and a screen edge, with the notification area menu always available. At least one shortcut stays selected. The edge icon uses a native window cropped to half the icon until the pointer enters it, so the other half never covers a neighboring display. Dropping files on the edge sends them to everyone immediately. The menu bar and notification area commands explicitly send the clipboard to everyone. Pasting an attachment into the editor sends it immediately to the conversation that was open at paste time. Each conversation keeps its own draft in memory. Dragging the icon itself moves it freely until release, when it settles on the nearest edge. When the Windows chat window closes, a minimized native window keeps the selected taskbar shortcut available without keeping the chat window alive.
 
 Windows DNS-SD (`discovery/src/windows.rs`) does not pass on a record that changes later, so a Windows device learns that a peer is showing a code only when it resolves that peer again. Its join page therefore lists every nearby device, those known to be showing a code first.
 
@@ -91,7 +98,7 @@ Devices tell each other which files they can serve. A file that was changed, mov
 
 Global shortcuts and screenshot preferences belong to each device separately, because key combinations and display scales differ across operating systems. Both register through the operating system with no idle polling: macOS through Carbon `RegisterEventHotKey`, Windows through Win32 `RegisterHotKey` on the resident UI thread. Windows reports a combination another app holds, at startup and when one is chosen; saving a shortcut ends its recording, and so does closing the window. macOS does not: registration succeeds and both apps receive the press, and `kEventHotKeyExclusive` detects only another exclusive registration while silencing every app that registers after it, so selfEcho does not use it. The Mac therefore refuses the combinations other apps most likely use (a letter, digit or Space with Command alone; a function key without Command, Option or Control) and one combination for two actions.
 
-Screenshots freeze all displays at full resolution (ScreenCaptureKit on macOS at each display's backing scale, Per-Monitor V2 `BitBlt` on Windows, whose DPI awareness tao sets) before offering region or window selection, a floating toolbar (`Send`, direct-device menu, `Copy`, instant `OCR / MD`, and quick quality switching), and encoding as either lossless RGB PNG or tunable-quality JPEG at native or 1x logical scale. On macOS selfEcho's own windows, such as the edge icon, are left out of the capture. Recognized text belongs to the selection it was read from: moving or redrawing the selection drops it. On Windows the `selfecho` URI scheme serves local original images whole (up to 256 MiB) and videos in 4 MiB ranges.
+Screenshots freeze all displays at full resolution (ScreenCaptureKit on macOS at each display's backing scale, Per-Monitor V2 `BitBlt` on Windows, whose DPI awareness tao sets) before offering region or window selection, a floating toolbar (`Send`, direct-device menu, `Copy`, instant `OCR / MD`, and quick quality switching), and encoding as either lossless RGB PNG or tunable-quality JPEG at native or 1x logical scale. On macOS selfEcho's own windows, such as the edge icon, are left out of the capture. Recognized text belongs to the selection it was read from: moving or redrawing the selection drops it. The WPF viewer requests images by message ID. Rust applies orientation and bounds the displayed copy to 2560 pixels on its longer side. Copy, Save As and OCR still use the original. Windows plays local videos with MediaElement. The development WebView uses the `selfecho` URI scheme for images and video ranges.
 
 The presets and the JPEG quality each encodes at come from the core (`api::screenshot_jpeg_quality`), and a custom quality outside `api::custom_jpeg_quality_range` is an error, never clamped.
 

@@ -1,6 +1,6 @@
 # selfEcho contributor guide
 
-selfEcho is a private group chat between one person's own computers and phone, over the local network only: text, images and files arrive at once on every device, and each device saves files into a folder of its own. There is no server and no account. One Rust core does the work; the Mac and iPhone apps are native Swift, the Windows app is Tauri v2.
+selfEcho is a private group chat between one person's own computers and phone, over the local network only: text, images and files arrive at once on every device, and each device saves files into a folder of its own. There is no server and no account. One Rust core does the work; the Mac and iPhone apps are native Swift, the Windows app uses WPF with a resident Tauri v2 host.
 
 ## Map
 
@@ -15,7 +15,7 @@ selfEcho is a private group chat between one person's own computers and phone, o
 | `Dev/crates/ffi` | Static library and UniFFI bindings for Swift. |
 | `Dev/crates/node` | A device without a window, for tests between two processes or machines. |
 | `Dev/apple` | XcodeGen project for the Mac app; the iPhone app will join it. |
-| `Dev/windows` | The Windows app: Tauri v2 host in `src-tauri` (its own Cargo workspace), React and TypeScript window in `src`. |
+| `Dev/windows` | The Windows app: Tauri v2 host in `src-tauri` (its own Cargo workspace), native WPF window in `native`, React preview in `src`. |
 | `Dev/ARCHITECTURE.md` | Layers, the sync protocol, cleanup rules and their reasons. Read it before changing behavior. |
 
 ## Commands
@@ -28,7 +28,7 @@ Builds, development sessions, installers and launches of built apps go through t
 ./builder.command build dist|max|release|123|installer
 ./builder.command app-self             # installs /Applications/selfEcho.app and starts it
 
-.\builder.bat info|doctor|test         # Windows: the Tauri app in Dev/windows
+.\builder.bat info|doctor|test         # Windows: the Rust host and WPF app in Dev/windows
 .\builder.bat dev
 .\builder.bat build dist|max|release|123|installer
 ```
@@ -52,14 +52,16 @@ A Debug build of the Mac app takes `--data-dir`, `--folder`, `--name`, `--at-log
 Windows app, from `Dev/windows`:
 
 ```bash
-npm run check && npm test             # the window: types and tests
+# On Windows, run the native window checks with a fresh scratch output folder.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File native\tests\check.ps1 -OutputDirectory D:\selfEcho-tmp\window-tests
+npm run check && npm test             # browser preview types and tests
 npm run bindings                      # after changing a command or a type it sends; writes src/bindings.ts
 (cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test)
 npm run dev                           # runs on a Mac too, with its data apart from the Mac app's
 npm run build                         # release app and NSIS installer, on Windows
 ```
 
-`src/bindings.ts` is generated from `src-tauri/src/ipc.rs` and the `tauri` feature of `selfecho-core`; never edit it. A Debug build of the Windows app takes `--data-dir`, `--folder`, `--name` and `--at-login`, like the Mac's. In a plain browser, `npm run vite:dev` shows the window with demo data (`?demo=alone|opening|failed|paused|problem|firewall|public`); the demo never enters a build.
+`src/bindings.ts` is generated from `src-tauri/src/ipc.rs` and the `tauri` feature of `selfecho-core`; never edit it. A Debug build of the Windows app takes `--data-dir`, `--folder`, `--name` and `--at-login`, like the Mac's. The native window builds on Windows using the .NET Framework compiler and ships alongside the host as `selfEcho.Window.exe`. In a plain browser, `npm run vite:dev` shows the React preview with demo data (`?demo=alone|opening|failed|paused|problem|firewall|public`); the demo never enters a build.
 
 On the user's Windows PC (`ssh win`), `cargo.exe` and `rustc.exe` in `.cargo\bin` are rustup links that fail over SSH with os error 448. Put the toolchain's own folder first on `PATH` (`Split-Path (rustup which --toolchain stable rustc)`), use `npm.cmd` and `npx.cmd`, and keep builds and test data in `D:\selfEcho-tmp`, deleted afterwards. `builder.bat` puts `%USERPROFILE%\.cargo\bin` first on `PATH`, so over SSH run it with `USERPROFILE` pointed at an empty folder and `CARGO_HOME` and `RUSTUP_HOME` set to the real `.cargo` and `.rustup`. A program started over SSH has no desktop, and Windows Firewall blocks connections into it without asking. The Windows app writes warnings, and selfEcho's own information, to `selfEcho.log` in its data folder.
 
