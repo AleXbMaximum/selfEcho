@@ -26,7 +26,7 @@ struct SearchResultsView: View {
                     VStack(alignment: message.isMine ? .trailing : .leading, spacing: 4) {
                         Text(heading(message))
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(EchoInk.detail)
                         MessageView(message: message, store: store)
                     }
                     .frame(maxWidth: .infinity, alignment: message.isMine ? .trailing : .leading)

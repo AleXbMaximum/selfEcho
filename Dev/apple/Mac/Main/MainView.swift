@@ -41,21 +41,44 @@ struct MainView: View {
     @State private var inspecting: Message?
     @State private var playing: PlayingVideo?
     @State private var dropTargeted = false
-    @State private var narrow = true
+    @State private var sidebarVisible = true
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        NavigationSplitView {
-            Sidebar(store: store, navigation: navigation, actions: actions)
-                .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 300)
-        } detail: {
-            detail
-                .onGeometryChange(for: Bool.self) { $0.size.width < 680 } action: { narrow = $0 }
-                .navigationTitle(title)
-                .navigationSubtitle(subtitle)
-                .toolbar { toolbar }
+        HSplitView {
+            if sidebarVisible {
+                Sidebar(store: store, navigation: navigation, actions: actions)
+                    .frame(minWidth: 228, idealWidth: 240, maxWidth: 300)
+                    .background(Color.primary.opacity(0.035))
+            }
+            VStack(spacing: 0) {
+                ConversationHeader(store: store, title: title, subtitle: subtitle,
+                                   searching: !navigation.search.isEmpty, actions: actions)
+                detail
+            }
+            .frame(minWidth: 410, maxWidth: .infinity, maxHeight: .infinity)
+            .layoutPriority(1)
         }
-        .searchable(text: $navigation.search, placement: .toolbar, prompt: "Messages, files, text in images")
+        .navigationTitle("selfEcho")
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button("Toggle sidebar", systemImage: "sidebar.left") { sidebarVisible.toggle() }
+                    .help("Toggle sidebar")
+                    .keyboardShortcut("s", modifiers: [.command, .control])
+            }
+            ToolbarItem(placement: .principal) {
+                if let activity = store.activity {
+                    ActivityStatus(activity: activity, paused: store.isPaused)
+                }
+            }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .primaryAction) {
+                Button("Settings", systemImage: "gearshape") { actions.openSettings() }
+                    .help("Settings")
+            }
+        }
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .searchable(text: $navigation.search, placement: .toolbar, prompt: "Search messages")
         .searchFocused($searchFocused)
         .onChange(of: navigation.searchFocus) { searchFocused = true }
         .onReceive(store.expirations) { ids in
@@ -67,12 +90,15 @@ struct MainView: View {
         .quickLookPreview($quickLookURL)
         .sheet(item: $previewing) { message in
             MediaPreviewSheet(message: message, store: store)
+                .presentationBackground { WindowMaterial() }
         }
         .sheet(item: $inspecting) { message in
             ImageInspectorSheet(opened: message, store: store, actions: actions)
+                .presentationBackground { WindowMaterial() }
         }
         .sheet(item: $playing) { video in
             VideoPlayerSheet(video: video)
+                .presentationBackground { WindowMaterial() }
         }
         .environment(\.cardHandlers, CardHandlers(
             reveal: { actions.reveal($0) },
@@ -111,6 +137,7 @@ struct MainView: View {
         .safeAreaBar(edge: .bottom, spacing: 0) {
             if navigation.search.isEmpty {
                 ConversationBar(store: store, navigation: navigation, actions: actions)
+                    .windowBand(edge: .top)
             }
         }
         .overlay {
@@ -123,30 +150,6 @@ struct MainView: View {
             actions.drop(providers, to: conversation)
             return true
         }
-    }
-
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
-        if !searching, let activity = store.activity {
-            ToolbarItem(placement: .principal) {
-                ActivityStatus(activity: activity, paused: store.isPaused, compact: narrow)
-            }
-            .sharedBackgroundVisibility(.hidden)
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
-            if let totals = store.totals, let settings = store.settings {
-                FolderMenu(space: Format.space(used: totals.folderBytes, limit: settings.folderLimit),
-                           compact: narrow || searching || store.timeline.filter != .everything, actions: actions)
-            }
-            // The type filter applies to a conversation. Search spans all message types.
-            if !searching {
-                FilterMenu(store: store, compact: narrow)
-            }
-        }
-    }
-
-    private var searching: Bool {
-        searchFocused || !navigation.search.isEmpty
     }
 
     private var dropPrompt: String {
@@ -168,9 +171,7 @@ struct MainView: View {
     }
 
     private var subtitle: String {
-        if searching, let activity = store.activity {
-            return Format.activity(activity, paused: store.isPaused)
-        }
+        if !navigation.search.isEmpty { return "All conversations" }
         guard let device = openDevice else { return "" }
         return Format.deviceStatus(device)
     }
@@ -199,21 +200,32 @@ struct MainView: View {
 private struct ActivityStatus: View {
     let activity: Activity
     let paused: Bool
-    let compact: Bool
 
     var body: some View {
         let text = Format.activity(activity, paused: paused)
         HStack(spacing: 6) {
             ActivityIcon(activity: activity, paused: paused)
-            Text(text)
-                .font(.callout)
-                .monospacedDigit()
-                .lineLimit(2)
+            ViewThatFits(in: .horizontal) {
+                Text(text).fixedSize()
+                if paused { Text("Paused") }
+                else if activity.receiving.files + activity.sending.files > 0 {
+                    Text("Transferring files")
+                } else {
+                    Text("\(activity.undelivered) waiting")
+                }
+            }
+            .font(.callout)
+            .monospacedDigit()
+            .lineLimit(1)
         }
-        .foregroundStyle(.secondary)
-        .frame(width: compact ? 124 : 208)
+        .foregroundStyle(EchoInk.detail)
+        .frame(maxWidth: 150)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .glassEffect(.regular, in: .capsule)
         .help(text)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
     }
 }
 
@@ -273,53 +285,98 @@ struct ActivityIcon: View {
     }
 }
 
-/// All, Images, Videos, PDFs or Other files of the open conversation.
-struct FilterMenu: View {
+private struct ConversationHeader: View {
     let store: SelfEchoStore
-    /// Shows only the icon, filled while a type is chosen.
-    var compact = false
+    let title: String
+    let subtitle: String
+    let searching: Bool
+    let actions: MacActions
 
     var body: some View {
-        let filter = store.timeline.filter
-        Menu {
-            Picker("Show", selection: Binding(get: { filter }, set: show)) {
-                ForEach(MainMenu.filters, id: \.self) { option in
-                    Label(Format.filterName(option), systemImage: Self.symbol(option))
-                        .badge(count(option))
-                        .tag(option)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text(title)
+                    .font(.headline)
+                    .truncationMode(.middle)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(.callout).foregroundStyle(EchoInk.detail)
+                }
+                Spacer(minLength: 0)
+                if let totals = store.totals, let settings = store.settings {
+                    let space = Format.space(used: totals.folderBytes, limit: settings.folderLimit)
+                    ViewThatFits(in: .horizontal) {
+                        FolderMenu(space: space, compact: false, actions: actions).fixedSize()
+                        FolderMenu(space: space, compact: true, actions: actions).labelStyle(.iconOnly)
+                    }
+                    .frame(maxWidth: 180, alignment: .trailing)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
                 }
             }
-            .pickerStyle(.inline)
-        } label: {
-            if filter == .everything {
-                Label("Type", systemImage: "line.3.horizontal.decrease.circle")
-            } else if compact {
-                Label(Format.filterName(filter), systemImage: "line.3.horizontal.decrease.circle.fill")
-                    .labelStyle(.iconOnly)
-            } else {
-                Label(Format.filterName(filter), systemImage: "line.3.horizontal.decrease.circle.fill")
-                    .labelStyle(.titleAndIcon)
-            }
+            .lineLimit(1)
+            if !searching { FilterBar(store: store) }
         }
-        .menuIndicator(.hidden)
-        .help("Show one type of message only")
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .windowBand(edge: .bottom)
+    }
+}
+
+/// Counts describe all conversations, never the open peer alone.
+struct FilterBar: View {
+    let store: SelfEchoStore
+    @Environment(\.appearsActive) private var appearsActive
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            options(labels: true, counts: true)
+            options(labels: true, counts: false)
+            options(labels: false, counts: false)
+        }
     }
 
-    private func show(_ filter: Filter) {
-        Task { await store.show(store.timeline.conversation, filter: filter) }
+    private func options(labels: Bool, counts: Bool) -> some View {
+        GlassEffectContainer(spacing: 4) {
+            HStack(spacing: 6) {
+                ForEach(MainMenu.filters, id: \.self) { option in
+                    let selected = store.timeline.filter == option
+                    let total = count(option)
+                    Button {
+                        Task { await store.show(store.timeline.conversation, filter: option) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: Self.symbol(option))
+                            if labels { Text(Format.filterName(option)) }
+                            if counts, let total { Text(total.formatted()).monospacedDigit() }
+                        }
+                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected && appearsActive ? Color.white : Color.primary)
+                        .padding(.horizontal, labels ? 10 : 14)
+                        .frame(height: 26)
+                        .contentShape(.capsule)
+                        .glassEffect(selected ? .regular.tint(Color(red: 0.03, green: 0.36, blue: 0.70)).interactive() : .regular.interactive(),
+                                     in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Format.filterName(option))
+                    .accessibilityValue(total?.formatted() ?? "")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .help(Format.filterName(option))
+                }
+            }
+            .fixedSize()
+        }
     }
 
-    /// The counts the core keeps are for All, so they show only there.
-    private func count(_ filter: Filter) -> Int {
-        guard store.timeline.conversation == .all, let totals = store.totals else { return 0 }
-        let count: UInt64 = switch filter {
-        case .everything: 0
+    private func count(_ filter: Filter) -> UInt64? {
+        guard store.timeline.conversation == .all, let totals = store.totals else { return nil }
+        return switch filter {
+        case .everything: nil
         case .images: totals.images
         case .videos: totals.videos
         case .pdfs: totals.pdfs
         case .otherFiles: totals.otherFiles
         }
-        return Int(clamping: count)
     }
 
     static func symbol(_ filter: Filter) -> String {

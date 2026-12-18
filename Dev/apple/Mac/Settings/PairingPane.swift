@@ -45,7 +45,7 @@ struct PairingPane: View {
                                 Text(device.name)
                                 Text(verbatim: Format.deviceDetails(device))
                                     .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(EchoInk.detail)
                             }
                             Spacer()
                             Button("Remove", role: .destructive) {
@@ -101,20 +101,20 @@ struct InviteView: View {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         Text(Self.timeLeft(until: invitation.endsAtMs, now: context.date))
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(EchoInk.detail)
                             .monospacedDigit()
                     }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(20)
-                .background(.background.secondary, in: cardShape)
+                .background(EchoInk.raised, in: cardShape)
                 .overlay(cardShape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
                 Text("On iPhone, scan the code. On a computer, type the six digits. Pairing one device introduces it to all the others.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EchoInk.detail)
                     .fixedSize(horizontal: false, vertical: true)
                 if let address = invitation.address {
                     Text("If the other device does not find this one, type this address there: \(address)")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(EchoInk.detail)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -127,7 +127,7 @@ struct InviteView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Text("Show a code here, then scan it with your iPhone or type it on your other computer.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EchoInk.detail)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Show a code") { invite() }
                     .buttonStyle(.glassProminent)
@@ -169,12 +169,12 @@ struct JoinView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("On the device that is already in the group, open Add a device and show a code.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(EchoInk.detail)
                 .fixedSize(horizontal: false, vertical: true)
             let inviting = store.nearby.filter(\.isInviting)
             if inviting.isEmpty {
                 Label("Looking for devices showing a code…", systemImage: "antenna.radiowaves.left.and.right")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EchoInk.detail)
             } else {
                 Picker("Join", selection: $target) {
                     ForEach(inviting, id: \.id) { device in
@@ -200,7 +200,7 @@ struct JoinView: View {
                     .disabled(!canJoin)
                 if joining {
                     ProgressView().controlSize(.small)
-                    Text("Joining…").foregroundStyle(.secondary)
+                    Text("Joining…").foregroundStyle(EchoInk.detail)
                 }
             }
             if let joined {

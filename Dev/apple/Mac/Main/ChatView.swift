@@ -80,8 +80,11 @@ private struct TimelineScroll: View {
                     }
                     ForEach(MessageGrouping.sections(timeline.messages)) { section in
                         Text(Format.day(section.dayMs))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(EchoInk.detail)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                            .background(EchoInk.raised, in: .capsule)
                             .frame(maxWidth: .infinity)
                             .padding(.top, 6)
                         ForEach(section.groups) { group in
@@ -105,7 +108,7 @@ private struct TimelineScroll: View {
                 if timeline.isLoaded, timeline.messages.isEmpty, timeline.loadError == nil, !alone {
                     ContentUnavailableView(
                         Format.emptyTimeline(timeline.filter, with: store.device(of: timeline.conversation)?.name),
-                        systemImage: FilterMenu.symbol(timeline.filter)
+                        systemImage: FilterBar.symbol(timeline.filter)
                     )
                 }
             }

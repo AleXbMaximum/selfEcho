@@ -257,8 +257,10 @@ struct DeviceSettingsForm: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
             .sheet(isPresented: $reviewingRemoved) {
                 RecentlyRemovedSheet(store: store)
+                    .presentationBackground { WindowMaterial() }
             }
             .onChange(of: activeState) { _, state in
                 if state != .key { stopRecording() }
@@ -477,6 +479,7 @@ struct RecentlyRemovedSheet: View {
                     .buttonBorderShape(.capsule)
                 }
             }
+            .scrollContentBackground(.hidden)
             .frame(minHeight: 200)
             if let error {
                 Text(error).foregroundStyle(.red)

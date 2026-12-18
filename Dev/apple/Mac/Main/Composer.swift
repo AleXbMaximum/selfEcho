@@ -251,7 +251,7 @@ final class ComposerTextView: NSTextView {
         let origin = NSPoint(x: textContainerOrigin.x + padding, y: textContainerOrigin.y)
         NSAttributedString(string: placeholder, attributes: [
             .font: font ?? .systemFont(ofSize: NSFont.systemFontSize),
-            .foregroundColor: NSColor.placeholderTextColor,
+            .foregroundColor: NSColor(EchoInk.detail),
         ]).draw(at: origin)
     }
 

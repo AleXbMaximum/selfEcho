@@ -279,7 +279,7 @@ struct TextBubble: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .background(
-                isMine ? AnyShapeStyle(Color.accentColor.opacity(0.18)) : AnyShapeStyle(.fill.tertiary),
+                isMine ? Color.accentColor.opacity(0.18) : EchoInk.raised,
                 in: shape
             )
             .overlay(
@@ -311,7 +311,7 @@ public struct FileCardView: View {
                         .truncationMode(.middle)
                     Text(status)
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(EchoInk.detail)
                 }
                 Spacer(minLength: 8)
                 actionButton(action)
@@ -323,7 +323,7 @@ public struct FileCardView: View {
         }
         .padding(12)
         .frame(maxWidth: 380, alignment: .leading)
-        .background(.background.secondary, in: shape)
+        .background(EchoInk.raised, in: shape)
         .overlay(shape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
     }
 
@@ -379,7 +379,7 @@ public struct ImageCard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "textformat")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(EchoInk.detail)
                             .accessibilityHidden(true)
                         Text(summary.replacingOccurrences(of: "\n", with: " / "))
                             .font(.callout)
@@ -413,7 +413,7 @@ public struct ImageCard: View {
             }
         }
         .frame(maxWidth: 380, alignment: .leading)
-        .background(.background.secondary, in: shape)
+        .background(EchoInk.raised, in: shape)
         .clipShape(shape)
         .overlay(shape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
     }
@@ -428,7 +428,7 @@ public struct ImageCard: View {
         } else {
             Label(file.name, systemImage: "photo")
                 .frame(maxWidth: .infinity, minHeight: 120)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(EchoInk.detail)
         }
     }
 }
@@ -444,7 +444,7 @@ struct FileStatusRow: View {
         HStack(spacing: 10) {
             Text(FileWording.status(file, progress: store.progress[file.hash], holderNames: file.holders.compactMap(store.deviceName)))
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(EchoInk.detail)
             Spacer(minLength: 8)
             let action = FileAction(file.here)
             Button(action.shortTitle) {
@@ -499,7 +499,7 @@ public struct VideoCard: View {
             }
         }
         .frame(maxWidth: 380, alignment: .leading)
-        .background(.background.secondary, in: shape)
+        .background(EchoInk.raised, in: shape)
         .clipShape(shape)
         .overlay(shape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
     }
@@ -514,7 +514,7 @@ public struct VideoCard: View {
         } else {
             Label(file.name, systemImage: "film")
                 .frame(maxWidth: .infinity, minHeight: 120)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(EchoInk.detail)
         }
     }
 }

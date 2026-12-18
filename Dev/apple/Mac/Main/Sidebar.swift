@@ -17,66 +17,58 @@ struct Sidebar: View {
                     .padding(.vertical, 4)
             }
             if !store.devices.isEmpty {
-                Section("Devices") {
-                    ForEach(store.devices, id: \.id) { device in
-                        if device.isThis {
-                            DeviceRow(device: device).selectionDisabled()
-                        } else {
-                            entry(.with(device: device.id)) {
-                                HStack(spacing: 0) {
-                                    DeviceRow(device: device, targeted: dropTarget == .with(device: device.id))
-                                    Spacer(minLength: 4)
-                                    Menu {
-                                        deviceMenu(device)
-                                    } label: {
-                                        Image(systemName: "ellipsis")
-                                            .frame(width: 22, height: 22)
-                                            .contentShape(.rect)
-                                    }
-                                    .menuStyle(.borderlessButton)
-                                    .menuIndicator(.hidden)
-                                    .fixedSize()
-                                    .help("Manage \(device.name)\n\(Format.deviceDetails(device))")
-                                    .accessibilityLabel("Manage \(device.name)")
-                                    .accessibilityHint(Format.deviceDetails(device))
+                Text("Devices")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(EchoInk.detail)
+                    .accessibilityAddTraits(.isHeader)
+                    .selectionDisabled()
+                    .padding(.top, 5)
+                ForEach(store.devices, id: \.id) { device in
+                    if device.isThis {
+                        DeviceRow(device: device).selectionDisabled()
+                    } else {
+                        entry(.with(device: device.id)) {
+                            HStack(spacing: 0) {
+                                DeviceRow(device: device, targeted: dropTarget == .with(device: device.id))
+                                Spacer(minLength: 4)
+                                Menu {
+                                    deviceMenu(device)
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .frame(width: 22, height: 22)
+                                        .contentShape(.rect)
                                 }
+                                .menuStyle(.borderlessButton)
+                                .menuIndicator(.hidden)
+                                .fixedSize()
+                                .help("Manage \(device.name)\n\(Format.deviceDetails(device))")
+                                .accessibilityLabel("Manage \(device.name)")
+                                .accessibilityHint(Format.deviceDetails(device))
                             }
-                            .contextMenu { deviceMenu(device) }
                         }
+                        .contextMenu { deviceMenu(device) }
                     }
                 }
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 if store.isPaused {
                     PausedLine(store: store)
                 }
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Button {
-                            actions.addDevice()
-                        } label: {
-                            Label("Add a device", systemImage: "plus")
-                                .frame(maxWidth: .infinity)
-                        }
-                        Button {
-                            actions.openSettings()
-                        } label: {
-                            Label("Settings", systemImage: "gearshape")
-                                .labelStyle(.iconOnly)
-                        }
-                        .buttonBorderShape(.circle)
-                        .help("Settings")
-                    }
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.large)
+                Button(action: actions.addDevice) {
+                    Label("Add a device", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.vertical, 12)
+            .windowBand(edge: .top)
         }
     }
 
@@ -229,12 +221,13 @@ struct DeviceRow: View {
                         .accessibilityHidden(true)
                     Text(targeted ? "Send · \(device.id.prefix(8))" : Format.deviceStatus(device))
                         .font(.callout)
-                        .foregroundStyle(targeted ? Color.primary : Color.secondary)
+                        .foregroundStyle(targeted ? Color.primary : EchoInk.detail)
                         .lineLimit(1)
                 }
                 Text(verbatim: Format.deviceIP(device))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(EchoInk.detail)
                     .fixedSize(horizontal: false, vertical: true)
             }
         } icon: {

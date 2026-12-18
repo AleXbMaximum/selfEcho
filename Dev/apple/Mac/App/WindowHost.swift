@@ -11,7 +11,8 @@ final class WindowHost: NSObject, NSWindowDelegate {
 
     /// `autosaveName` keeps the window's frame between launches; `nil` keeps nothing.
     init(title: String, size: NSSize, minSize: NSSize, autosaveName: String?, content: some View) {
-        let hosting = NSHostingController(rootView: content)
+        let hosting = NSHostingController(rootView: content
+            .background { WindowMaterial().ignoresSafeArea() })
         hosting.sizingOptions = []
         // Lets `.toolbar`, `.searchable` and `.navigationTitle` reach this AppKit window.
         hosting.sceneBridgingOptions = [.toolbars, .title]
@@ -23,11 +24,15 @@ final class WindowHost: NSObject, NSWindowDelegate {
         super.init()
         // Set before the content, so a `.navigationTitle` from SwiftUI replaces it rather than the reverse.
         window.title = title
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.contentViewController = hosting
         window.contentMinSize = minSize
         window.setContentSize(size)
         window.isReleasedWhenClosed = false
-        window.toolbarStyle = .unified
+        window.toolbarStyle = .unifiedCompact
         if autosaveName == "Main" { window.identifier = Self.mainIdentifier }
         if let autosaveName {
             if !window.setFrameUsingName(autosaveName) { window.center() }

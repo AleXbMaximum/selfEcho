@@ -23,8 +23,8 @@ public struct MessageGroupView: View {
                 MessageView(message: message, store: store)
                 if group.isMine, let footer = footer(message, isLast: index == group.messages.count - 1) {
                     Text(footer)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(EchoInk.detail)
                 }
             }
         }
@@ -47,10 +47,10 @@ public struct MessageGroupView: View {
             Text(group.fromName)
                 .fontWeight(.semibold)
             Text(Format.time(group.atMs))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(EchoInk.detail)
             if let mark {
                 Text(mark)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EchoInk.detail)
             }
         }
         .font(.callout)

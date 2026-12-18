@@ -118,7 +118,7 @@ struct MediaPreviewSheet: View {
                         .textSelection(.enabled)
                 }
                 Text(FileWording.status(file, progress: store.progress[file.hash], holderNames: file.holders.compactMap(store.deviceName)))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EchoInk.detail)
                 if let error {
                     Text(error).foregroundStyle(.red)
                 }
@@ -206,7 +206,7 @@ struct ImageInspectorSheet: View {
                             .truncationMode(.middle)
                         Text("\(message.fromName), \(Format.time(message.atMs)) · \(info.width)×\(info.height)")
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(EchoInk.detail)
                     }
                     Spacer()
                     if case .yes = file.here {
@@ -270,7 +270,7 @@ struct ImageInspectorSheet: View {
                         }
                         .padding(10)
                         .frame(minWidth: 320, maxHeight: 340)
-                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(EchoInk.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                 }
 
@@ -328,7 +328,7 @@ struct ImageInspectorSheet: View {
         } else {
             VStack(spacing: 12) {
                 Text("That image is no longer here.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EchoInk.detail)
                 Button("Done") { dismiss() }
             }
             .padding(24)

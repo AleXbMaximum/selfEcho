@@ -1,5 +1,26 @@
 import SwiftUI
 
+/// Keep small labels legible over the window material, regardless of the wallpaper.
+public enum EchoInk {
+    public static var detail: Color {
+        #if os(macOS)
+        Color(nsColor: NSColor(name: nil) { appearance in
+            switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua,
+                                                .accessibilityHighContrastDarkAqua]) {
+            case .accessibilityHighContrastDarkAqua: .white
+            case .accessibilityHighContrastAqua: .black
+            case .darkAqua: NSColor(srgbRed: 0.81, green: 0.81, blue: 0.85, alpha: 1)
+            default: NSColor(srgbRed: 0.23, green: 0.23, blue: 0.27, alpha: 1)
+            }
+        })
+        #else
+        Color.secondary
+        #endif
+    }
+
+    public static var raised: Color { Color.primary.opacity(0.075) }
+}
+
 /// Shared geometry for selfEcho's Liquid Glass control layer and content cards on macOS and iOS.
 public enum SelfEchoMetrics {
     public static let bubbleRadius: CGFloat = 16
